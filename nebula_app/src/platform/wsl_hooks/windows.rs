@@ -83,7 +83,7 @@ impl Target {
 /// the caller checks the local preference and prepares the pane environment.
 pub(crate) fn prepare(options: &mut tty::Options) {
     let Some(target) = options.shell.as_ref().and_then(Target::from_shell) else { return };
-    if nebula_settings::RawSettings::load().bool_on("ai_hooks") == Some(false) {
+    if !nebula_settings::AgentHook::global_enabled(&nebula_settings::RawSettings::load()) {
         return;
     }
     let token = match remote::new_token() {
@@ -117,7 +117,9 @@ fn worker() -> Option<&'static mpsc::SyncSender<Target>> {
                 .spawn(move || {
                     let mut attempted: HashMap<Target, Instant> = HashMap::new();
                     while let Ok(target) = rx.recv() {
-                        if nebula_settings::RawSettings::load().bool_on("ai_hooks") == Some(false) {
+                        if !nebula_settings::AgentHook::global_enabled(
+                            &nebula_settings::RawSettings::load(),
+                        ) {
                             continue;
                         }
                         attempted.retain(|_, at| at.elapsed() < RETRY_AFTER);

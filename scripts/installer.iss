@@ -1,9 +1,9 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "2.6.6"
+  #define AppVersion "2.6.7"
 #endif
 
 #ifndef NumericVersion
-  #define NumericVersion "2.6.6.0"
+  #define NumericVersion "2.6.7.0"
 #endif
 
 #ifndef Configuration
@@ -84,6 +84,7 @@ english.DesktopIcon=Create a desktop shortcut
 english.AutoStart=Start Pebrel when I sign in to Windows
 english.InstallFont=Install Maple Mono font for the current user
 english.AddToPath=Add Pebrel to the user PATH
+english.SetupAiHooks=Configure AI agent integrations (modify Claude Code, Codex, etc. configs)
 english.OpenInPebrel=Open in Pebrel
 english.OpenInPebrelWsl=Open in Pebrel (WSL)
 english.WslMenuConflict=An existing WSL submenu belongs to another installation or was edited, so it was preserved: %1.
@@ -99,6 +100,7 @@ chinesesimplified.DesktopIcon=创建桌面快捷方式
 chinesesimplified.AutoStart=登录 Windows 后启动 Pebrel
 chinesesimplified.InstallFont=为当前用户安装 Maple Mono 字体
 chinesesimplified.AddToPath=将 Pebrel 添加到当前用户 PATH
+chinesesimplified.SetupAiHooks=配置 AI Agent 集成（修改 Claude Code、Codex 等配置文件）
 chinesesimplified.OpenInPebrel=在 Pebrel 中打开
 chinesesimplified.OpenInPebrelWsl=在 Pebrel 中打开（WSL）
 chinesesimplified.WslMenuConflict=现有 WSL 子菜单属于其他安装或已被修改，因此已保留：%1。
@@ -115,6 +117,7 @@ chinesesimplified.RemovePathFailed=无法从 PATH 中移除 Pebrel 安装目录�
 #ifndef AcceptanceFixture
 Name: "installfont"; Description: "{cm:InstallFont}"
 Name: "addtopath"; Description: "{cm:AddToPath}"
+Name: "setupaihooks"; Description: "{cm:SetupAiHooks}"; Flags: unchecked
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "{cm:AutoStart}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 #endif
@@ -173,6 +176,9 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\Pebrel\command"; ValueType
 #endif
 
 [Run]
+#ifndef AcceptanceFixture
+Filename: "{app}\pebrel.exe"; Parameters: "setup-ai"; WorkingDir: "{app}"; Tasks: setupaihooks; Flags: runhidden skipifdoesntexist
+#endif
 Filename: "{app}\pebrel.exe"; Parameters: "{code:PebrelLaunchParameters}"; Description: "{cm:LaunchProgram}"; WorkingDir: "{%USERPROFILE}"; Flags: nowait postinstall skipifsilent; AfterInstall: RestorePebrelLaunchEnvironment
 
 [UninstallRun]

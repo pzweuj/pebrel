@@ -52,6 +52,26 @@ impl NebulaWorkspace {
         self.open_shell_palette(window, cx);
     }
 
+    pub(super) fn open_new_ssh_from_launcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Keep embedded startup state intact for `open_settings` so closing
+        // Settings returns to the startup launcher with the newly saved host.
+        if !self.embedded_shell_picker_active() {
+            self.dismiss_palette_state();
+        }
+        self.open_settings(window, cx);
+        if let Some((pane, _)) = &self.settings_surface {
+            let pane = pane.clone();
+            window.defer(cx, move |window, cx| {
+                pane.update(cx, |pane, cx| pane.create_launcher_ssh(window, cx));
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn run_selected_palette_action(
         &mut self,
         window: &mut Window,
@@ -740,6 +760,23 @@ impl NebulaWorkspace {
                         .border_color(accent.opacity(0.3))
                         .bg(accent.opacity(0.08)),
                 ))
+                .when(self.shell_picker_open, |bar| {
+                    bar.child(div().flex_1()).child(
+                        Button::new("launcher-new-ssh")
+                            .debug_selector(|| "launcher-new-ssh".to_owned())
+                            .icon(Icon::new(IconName::Plus).size(px(14.0)))
+                            .label(language.text(crate::i18n::Message::LauncherNewSsh))
+                            .outline()
+                            .xsmall()
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .rounded(px(13.0))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_new_ssh_from_launcher(window, cx);
+                            })),
+                    )
+                })
                 .into_any_element()
         });
 

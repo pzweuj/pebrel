@@ -204,6 +204,9 @@ impl NebulaWorkspace {
                     text,
                 );
             },
+            TerminalViewEvent::OpenRemotePath(path) => {
+                self.jump_remote_path_from_terminal(view, path.clone(), window, cx);
+            },
             TerminalViewEvent::Notification(notification) => {
                 if let Some((_, pane_id)) = self.locate_pane(view.entity_id()) {
                     self.deliver_pane_notification(pane_id, notification.clone(), window, cx);

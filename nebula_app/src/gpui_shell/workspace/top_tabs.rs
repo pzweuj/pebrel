@@ -151,18 +151,13 @@ impl NebulaWorkspace {
     pub(super) fn render_top_title_bar(
         &self,
         settings_active: bool,
-        align_with_native_controls: bool,
         base_left_inset: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        // Filling the native title bar centers the tab contents on the AppKit
-        // controls while keeping the active tab attached to the content below.
-        let row_height: Length = if align_with_native_controls {
-            gpui::relative(1.0).into()
-        } else {
-            px(super::tab_scroll::tab_row_height(self.density)).into()
-        };
+        // Fill the title bar height so tabs extend straight to the top edge
+        // and align vertically with the title bar controls.
+        let row_height: Length = gpui::relative(1.0).into();
         let language = crate::gpui_shell::config::ui_language(cx);
         let port_forward_button = self.render_port_forward_button(cx);
         let theme = cx.theme();
@@ -338,10 +333,6 @@ impl NebulaWorkspace {
                     .gap_2()
                     .px_2()
                     .font_family(chrome_family.clone())
-                    // 顶部 tab 的底边直接接正文，只保留上侧圆角；四角全圆
-                    // 会把它重新画成悬浮在标题栏里的药丸。
-                    .rounded_tl(px(crate::display::UI_CORNER_RADIUS_LOGICAL))
-                    .rounded_tr(px(crate::display::UI_CORNER_RADIUS_LOGICAL))
                     .font_weight(FontWeight::NORMAL)
                     .cursor_pointer()
                     // TitleBar 的父层是 WindowControlArea::Drag；tab 必须自己
@@ -349,7 +340,6 @@ impl NebulaWorkspace {
                     .block_mouse_except_scroll()
                     .bg(background)
                     .text_color(status_color)
-                    .when(active, |item| item.border_t_1().border_color(active_fg))
                     .when_some(hover, |item, color| item.hover(move |style| style.bg(color)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -914,6 +904,49 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn top_tabs_extend_to_title_bar_top_without_top_strip(cx: &mut gpui::TestAppContext) {
+        use super::super::windowing;
+        use gpui::AppContext as _;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::gpui_shell::scientific_render::init(cx);
+            super::super::init(cx);
+            windowing::initialize(cx, crate::runtime_api::RuntimeHub::new());
+        });
+        let mut workspace = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                NebulaWorkspace::new(
+                    window,
+                    None,
+                    None,
+                    1,
+                    crate::runtime_api::RuntimeHub::new(),
+                    windowing::WorkspaceStartup::Empty,
+                    windowing::WindowRole::Regular,
+                    cx,
+                )
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        window.simulate_resize(gpui::size(px(1200.0), px(800.0)));
+        window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.tabs_position = nebula_settings::TabsPositionName::Top;
+                workspace.open_settings(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let titlebar = window.debug_bounds("workspace-titlebar").expect("titlebar bounds");
+        let tab = window.debug_bounds("top-tab-0").expect("top tab bounds");
+        assert_eq!(tab.top(), titlebar.top());
+        assert_eq!(tab.size.height, titlebar.size.height);
     }
 
     #[test]

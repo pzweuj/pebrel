@@ -26,7 +26,9 @@ mod external_edit;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod follow_tests;
 mod interaction;
+mod link_jump;
 mod selection;
+mod sort;
 mod target;
 mod transfers;
 use selection::Selection;
@@ -108,6 +110,7 @@ pub(super) struct RemoteBrowser {
     cwd_probe_at: Option<std::time::Instant>,
     retry_path: Option<String>,
     entries: Vec<SftpEntry>,
+    sort: sort::RemoteSort,
     /// 正在等一次列目录的响应。
     loading: bool,
     /// 上一次失败的原因。与 `entries` 并存：读不到新目录时旧列表还留在屏幕上
@@ -159,6 +162,11 @@ impl RemoteBrowser {
     /// 抽屉此刻是否应该画远端内容。
     pub(super) fn active(&self) -> bool {
         self.pane.is_some()
+    }
+
+    pub(super) fn set_entries(&mut self, mut entries: Vec<SftpEntry>) {
+        sort::sort_entries(&mut entries, self.sort);
+        self.entries = entries;
     }
 
     fn park_active(&mut self) {
@@ -217,7 +225,7 @@ impl RemoteBrowser {
             .cloned();
         if let Some(snapshot) = snapshot {
             self.path = snapshot.path;
-            self.entries = snapshot.entries;
+            self.set_entries(snapshot.entries);
             self.error = snapshot.error;
             self.selection = snapshot.selection;
             self.shell_cwd = snapshot.shell_cwd;
@@ -573,7 +581,7 @@ impl NebulaWorkspace {
                 match listed {
                     Some(Ok(entries)) => {
                         let same_directory = workspace.remote_browser.path == path;
-                        workspace.remote_browser.entries = entries;
+                        workspace.remote_browser.set_entries(entries);
                         workspace.remote_browser.path = path.clone();
                         workspace.remote_browser.error = None;
                         if same_directory {
@@ -612,13 +620,20 @@ impl NebulaWorkspace {
         self.navigate_remote(parent, cx);
     }
 
-    /// 重新列当前目录。
+    /// 刷新当前目录。
     fn remote_refresh(&mut self, cx: &mut Context<'_, Self>) {
         let path = self
             .remote_browser
             .retry_path
             .clone()
             .unwrap_or_else(|| self.remote_browser.path.clone());
+        if path.is_empty() {
+            if let Some(pane) = self.remote_browser.pane {
+                let destination = self.remote_browser.destination.clone();
+                self.navigate_remote_to_shell_cwd(pane, destination, cx);
+            }
+            return;
+        }
         self.navigate_remote(path, cx);
     }
 
@@ -970,6 +985,7 @@ impl NebulaWorkspace {
                                 IconName::Redo2,
                                 language.text(Message::RemoteReread),
                             )
+                            .debug_selector(|| "remote-files-refresh".to_owned())
                             .w(px(28.0))
                             .h(px(28.0))
                             .on_click(cx.listener(|this, _, _, cx| this.remote_refresh(cx))),
@@ -1077,16 +1093,7 @@ impl NebulaWorkspace {
                             ),
                     ),
             )
-            .child(
-                h_flex()
-                    .h(px(24.0))
-                    .px(px(16.0))
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(div().flex_1().child(language.text(Message::CommonName)))
-                    .child(language.text(Message::CommonSize)),
-            )
+            .child(self.render_remote_column_header(cx))
             .child(list)
             .child(transfer_status)
             .into_any_element()
@@ -1143,6 +1150,8 @@ impl NebulaWorkspace {
             && !self.remote_transfer_working()
             && !self.remote_browser.preflighting;
         v_flex()
+            .id("remote-files-status-dock")
+            .debug_selector(|| "remote-files-status-dock".to_owned())
             .w_full()
             .flex_shrink_0()
             .border_t_1()
@@ -1158,7 +1167,7 @@ impl NebulaWorkspace {
             })
             .child(
                 h_flex()
-                    .h(px(40.0))
+                    .h(px(super::session_status::STATUS_STRIP_HEIGHT - 1.0))
                     .px(px(TEXT_INSET))
                     .gap(px(4.0))
                     .child(

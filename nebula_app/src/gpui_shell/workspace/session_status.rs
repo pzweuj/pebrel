@@ -20,6 +20,8 @@ use super::remote_files::remote_call;
 const MARKER: &str = "__pebrel_status";
 const PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const PROBE_BUDGET: Duration = Duration::from_secs(3);
+/// Shared bottom status strip height for the SSH terminal and idle SFTP dock.
+pub(super) const STATUS_STRIP_HEIGHT: f32 = 40.0;
 const STATUS_SCRIPT: &str = r#"
 echo __pebrel_status
 user=$(id -un 2>/dev/null || true)
@@ -313,7 +315,7 @@ impl SessionStatus {
         h_flex()
             .id("session-status")
             .debug_selector(|| "session-status".to_owned())
-            .h(px(28.0))
+            .h(px(STATUS_STRIP_HEIGHT))
             .px(px(12.0))
             .gap(px(10.0))
             .flex_shrink_0()
@@ -423,7 +425,7 @@ impl SessionStatus {
                     .debug_selector(|| "session-status-path".to_owned())
                     .max_w_full()
                     .min_w_0()
-                    .h(px(22.0))
+                    .h(px(26.0))
                     .px(px(6.0))
                     .gap(px(5.0))
                     .rounded(px(4.0))
@@ -705,7 +707,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let target = cx.debug_bounds("session-status-users").unwrap();
         assert!(target.size.width > px(0.0) && target.size.width <= px(180.0));
-        assert_eq!(cx.debug_bounds("session-status").unwrap().size.height, px(28.0));
+        assert_eq!(cx.debug_bounds("session-status").unwrap().size.height, px(STATUS_STRIP_HEIGHT));
         cx.simulate_mouse_move(target.center(), None, gpui::Modifiers::default());
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(600));

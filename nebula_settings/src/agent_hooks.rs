@@ -59,10 +59,17 @@ impl AgentHook {
         }
     }
 
+    /// Whether automatic AI agent harness integration is enabled globally.
+    /// Defaults to `false` so installing or launching Pebrel never modifies
+    /// third-party agent harness configurations unless the user opts in.
+    pub fn global_enabled(raw: &RawSettings) -> bool {
+        raw.bool_on("ai_hooks").unwrap_or(false)
+    }
+
     pub fn enabled(self, raw: &RawSettings) -> bool {
         let legacy_default = Self::DEFAULT.contains(&self);
         raw.bool_on(self.settings_key())
-            .unwrap_or_else(|| legacy_default && raw.bool_on("ai_hooks").unwrap_or(true))
+            .unwrap_or_else(|| legacy_default && Self::global_enabled(raw))
     }
 
     /// Explicit CLI setup/removal applies to all agents, including UI overrides.
@@ -88,8 +95,15 @@ mod tests {
 
     #[test]
     fn legacy_global_setting_and_individual_overrides_round_trip() {
+        assert!(!AgentHook::global_enabled(&RawSettings::default()));
+        assert!(AgentHook::global_enabled(&RawSettings::from_text("ai_hooks=1\n")));
+        assert!(!AgentHook::global_enabled(&RawSettings::from_text("ai_hooks=0\n")));
         for agent in AgentHook::ALL {
-            assert_eq!(agent.enabled(&RawSettings::default()), AgentHook::DEFAULT.contains(&agent));
+            assert!(!agent.enabled(&RawSettings::default()));
+            assert_eq!(
+                agent.enabled(&RawSettings::from_text("ai_hooks=1\n")),
+                AgentHook::DEFAULT.contains(&agent)
+            );
             assert!(!agent.enabled(&RawSettings::from_text("ai_hooks=0\n")));
         }
         let original = "# keep\nai_hooks=0\nshell=zsh\ncustom=untouched\n";
@@ -110,7 +124,7 @@ mod tests {
 
     #[test]
     fn disabling_one_agent_preserves_the_others() {
-        let raw = RawSettings::from_text("ai_hooks_claude=off\nai_hooks_codex=invalid\n");
+        let raw = RawSettings::from_text("ai_hooks=1\nai_hooks_claude=off\nai_hooks_codex=invalid\n");
         assert!(!AgentHook::Claude.enabled(&raw));
         assert!(AgentHook::Codex.enabled(&raw));
         for agent in [AgentHook::OpenCode, AgentHook::Pi, AgentHook::Kimi] {

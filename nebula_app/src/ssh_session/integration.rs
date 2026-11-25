@@ -15,7 +15,7 @@ pub(super) struct Prepared {
 }
 
 pub(super) async fn prepare(session: &SharedSession, token: &str) -> Option<Prepared> {
-    if nebula_settings::RawSettings::load().bool_on("ai_hooks") == Some(false) {
+    if !nebula_settings::AgentHook::global_enabled(&nebula_settings::RawSettings::load()) {
         return None;
     }
     let result = tokio::time::timeout(BUDGET, async {

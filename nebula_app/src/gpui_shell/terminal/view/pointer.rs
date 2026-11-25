@@ -261,6 +261,16 @@ impl TerminalView {
             hover.hint.text(&*term).map(|t| t.into_owned())
         };
         let Some(text) = text else { return };
+        if self.ssh_destination.is_some() {
+            if let Some(remote_path) =
+                super::super::osc_links::ssh_link_target(&hover.hint, &text)
+            {
+                if self.ready_ssh_destination().is_some() {
+                    cx.emit(TerminalViewEvent::OpenRemotePath(remote_path));
+                }
+                return;
+            }
+        }
         let cwd =
             super::super::osc_links::link_base_directory(&self.cwd, self.wsl_distro(), || {
                 self.local_cwd()

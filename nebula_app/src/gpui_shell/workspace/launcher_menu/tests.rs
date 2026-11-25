@@ -103,8 +103,9 @@ fn ssh_launcher_search_matches_tags_notes_and_multiple_keywords(cx: &mut TestApp
     }
     cx.simulate_keystrokes("escape");
     draw(&mut cx);
-    workspace.read_with(&cx, |workspace, _| {
-        assert!(!workspace.command_palette_open);
+    workspace.read_with(&cx, |workspace, cx| {
+        assert!(workspace.embedded_shell_picker_active());
+        assert!(workspace.command_palette_input.read(cx).value().is_empty());
         assert!(workspace.tabs.is_empty());
     });
 }
@@ -176,6 +177,11 @@ fn shell_and_ssh_commands_do_not_cross_categories() {
 #[gpui::test]
 fn right_click_opens_one_menu_without_launch_and_escape_restores_search(cx: &mut TestAppContext) {
     let (workspace, mut cx) = open(cx);
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace.launcher_filter = crate::display::command_palette::LauncherFilter::All;
+        cx.notify();
+    });
+    draw(&mut cx);
     for selector in ["command-palette-row-0", "command-palette-row-1", "command-palette-row-2"] {
         right_click(selector, &mut cx);
         workspace.read_with(&cx, |workspace, _| {
@@ -196,7 +202,7 @@ fn right_click_opens_one_menu_without_launch_and_escape_restores_search(cx: &mut
 #[gpui::test]
 fn ssh_menu_keeps_its_target_when_launcher_rows_change(cx: &mut TestAppContext) {
     let (workspace, mut cx) = open(cx);
-    right_click("command-palette-row-2", &mut cx);
+    right_click("command-palette-row-0", &mut cx);
     workspace.update(&mut cx, |workspace, cx| {
         workspace.palette_override.as_mut().unwrap().reverse();
         cx.notify();
@@ -218,7 +224,7 @@ fn ssh_menu_keeps_its_target_when_launcher_rows_change(cx: &mut TestAppContext) 
 #[gpui::test]
 fn ssh_delete_only_arms_the_existing_confirmation(cx: &mut TestAppContext) {
     let (workspace, mut cx) = open(cx);
-    right_click("command-palette-row-2", &mut cx);
+    right_click("command-palette-row-0", &mut cx);
     cx.simulate_keystrokes("down down down enter");
     draw(&mut cx);
     workspace.read_with(&cx, |workspace, cx| {
@@ -227,4 +233,50 @@ fn ssh_delete_only_arms_the_existing_confirmation(cx: &mut TestAppContext) {
         assert_eq!(pane.ssh_delete_confirm.as_deref(), Some("test-host"));
         assert!(pane.ssh_delete_undo.is_none(), "no deletion before the user confirms");
     });
+}
+
+#[gpui::test]
+fn launcher_defaults_to_ssh_and_new_ssh_button_opens_host_creator(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = open(cx);
+    workspace.read_with(&cx, |workspace, cx| {
+        assert_eq!(
+            workspace.launcher_filter,
+            crate::display::command_palette::LauncherFilter::Ssh
+        );
+        let rows = workspace.filtered_palette_rows(cx);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0].action,
+            WorkspacePaletteAction::LaunchSshHost(host) if host == "test-host"
+        ));
+    });
+
+    let new_ssh = cx.debug_bounds("launcher-new-ssh").expect("New SSH button is visible");
+    cx.simulate_click(new_ssh.center(), Modifiers::default());
+    draw(&mut cx);
+    workspace.read_with(&cx, |workspace, cx| {
+        assert!(workspace.settings_open);
+        assert!(workspace.settings_restore_shell_picker);
+        let pane = workspace.settings_surface.as_ref().unwrap().0.read(cx);
+        let editor = pane.ssh_editor.as_ref().expect("SSH creator dialog opened");
+        assert!(editor.original_destination.is_none());
+    });
+
+    workspace.update(&mut cx, |workspace, cx| {
+        let _ = cx;
+        assert!(workspace.tabs.is_empty());
+    });
+    cx.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.close_settings(window, cx));
+    });
+    draw(&mut cx);
+    workspace.read_with(&cx, |workspace, _| {
+        assert!(!workspace.settings_open);
+        assert!(workspace.embedded_shell_picker_active());
+        assert_eq!(
+            workspace.launcher_filter,
+            crate::display::command_palette::LauncherFilter::Ssh
+        );
+    });
+    assert!(cx.debug_bounds("launcher-new-ssh").is_some());
 }

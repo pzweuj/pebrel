@@ -166,8 +166,6 @@ impl NebulaWorkspace {
         let top_tabs = self.tabs_position == nebula_settings::TabsPositionName::Top;
         let native_layout = crate::platform::window_chrome::layout(window);
         let title_bar_height = effective_title_bar_height(self.density, native_layout);
-        let align_with_native_controls =
-            native_layout.is_some_and(|layout| layout.native_controls_visible);
         let header_in_title_bar = self.details_header_in_title_bar(window, cx);
         let top_tabs_base_left_inset =
             native_layout.map_or(top_tabs::TOP_TAB_LEFT_INSET, |layout| layout.left_inset);
@@ -209,7 +207,6 @@ impl NebulaWorkspace {
             .when(top_tabs, |bar| {
                 bar.child(self.render_top_title_bar(
                     settings_active,
-                    align_with_native_controls,
                     top_tabs_base_left_inset,
                     window,
                     cx,

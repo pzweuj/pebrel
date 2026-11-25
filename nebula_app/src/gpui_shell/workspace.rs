@@ -977,7 +977,7 @@ impl NebulaWorkspace {
             shell_picker_open: false,
             launcher_menu: None,
             launcher_admin_task: None,
-            launcher_filter: crate::display::command_palette::LauncherFilter::All,
+            launcher_filter: crate::display::command_palette::LauncherFilter::Ssh,
             quick_jump_filter: None,
             command_palette_scroll: gpui::ScrollHandle::new(),
             _command_palette_subscription: command_palette_subscription,
@@ -1773,7 +1773,7 @@ impl NebulaWorkspace {
         self.command_palette_selected = 0;
         self.palette_override = None;
         self.shell_picker_open = false;
-        self.launcher_filter = crate::display::command_palette::LauncherFilter::All;
+        self.launcher_filter = crate::display::command_palette::LauncherFilter::Ssh;
         self.quick_jump_filter = None;
         self.reset_palette_query(
             workspace_ui_language().pick("输入命令…", "Type a command..."),
@@ -1788,7 +1788,7 @@ impl NebulaWorkspace {
         self.command_palette_open = false;
         self.palette_override = None;
         self.shell_picker_open = false;
-        self.launcher_filter = crate::display::command_palette::LauncherFilter::All;
+        self.launcher_filter = crate::display::command_palette::LauncherFilter::Ssh;
         self.quick_jump_filter = None;
     }
 
@@ -1814,7 +1814,7 @@ impl NebulaWorkspace {
     fn open_quick_jump_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.command_manager_open = false;
         self.shell_picker_open = false;
-        self.launcher_filter = crate::display::command_palette::LauncherFilter::All;
+        self.launcher_filter = crate::display::command_palette::LauncherFilter::Ssh;
         self.quick_jump_filter = Some(QuickJumpFilter::All);
         self.palette_override = Some(quick_jump::rows(self, cx));
         self.command_palette_open = true;
@@ -1847,12 +1847,12 @@ impl NebulaWorkspace {
         );
         self.palette_override = Some(rows);
         self.shell_picker_open = true;
-        self.launcher_filter = crate::display::command_palette::LauncherFilter::All;
+        self.launcher_filter = crate::display::command_palette::LauncherFilter::Ssh;
         self.quick_jump_filter = None;
         self.command_palette_open = true;
         self.command_palette_selected = 0;
         self.reset_palette_query(
-            WorkspacePaletteFilter::Launcher(crate::display::command_palette::LauncherFilter::All)
+            WorkspacePaletteFilter::Launcher(crate::display::command_palette::LauncherFilter::Ssh)
                 .placeholder(language),
             window,
             cx,

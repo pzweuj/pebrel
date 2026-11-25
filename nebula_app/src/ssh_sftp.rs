@@ -570,6 +570,84 @@ impl SftpBrowseSession {
         }
         result
     }
+
+    /// Resolve a remote path for terminal link navigation. Directories open directly;
+    /// files resolve to their parent directory and return the file path for selection.
+    pub(crate) async fn resolve_jump_directory(
+        &self,
+        path: &str,
+    ) -> Result<(String, Option<String>), String> {
+        let path = normalize_remote_path("/", path);
+        let mut slot = self.session.lock().await;
+        let session = match slot.take() {
+            Some(session) => session,
+            None => crate::ssh_session::open_sftp(&self.destination)
+                .await
+                .map_err(|err| format!("无法连接 {}：{err}", self.destination))?,
+        };
+        let result = resolve_remote_jump_target(&session, &path).await;
+        if result.is_ok() {
+            *slot = Some(session);
+        }
+        result
+    }
+}
+
+async fn resolve_remote_jump_target(
+    session: &SftpSession,
+    path: &str,
+) -> Result<(String, Option<String>), String> {
+    match session.metadata(path).await {
+        Ok(meta) => Ok(remote_jump_directory_for_kind(path, meta.is_dir())),
+        Err(first_err) => {
+            if let Some(base) = strip_remote_line_suffix(path)
+                && let Ok(meta) = session.metadata(&base).await
+            {
+                return Ok(remote_jump_directory_for_kind(&base, meta.is_dir()));
+            }
+            Err(format!("无法访问远端路径 {path}：{first_err}"))
+        },
+    }
+}
+
+pub(crate) fn remote_jump_directory_for_kind(
+    path: &str,
+    is_dir: bool,
+) -> (String, Option<String>) {
+    let normalized = normalize_remote_path("/", path);
+    if is_dir {
+        (normalized, None)
+    } else {
+        let parent = normalize_remote_path(&normalized, "..");
+        (parent, Some(normalized))
+    }
+}
+
+fn strip_remote_line_suffix(path: &str) -> Option<String> {
+    if let Some((base, suffix)) = path.rsplit_once('(') {
+        let number = suffix.strip_suffix(" 行)").or_else(|| suffix.strip_suffix(')')).unwrap_or(suffix);
+        let base = base.trim_end();
+        if !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && !base.is_empty()
+            && !base.ends_with('/')
+        {
+            return Some(base.to_owned());
+        }
+    }
+    // Strip trailing `:line` or `:line:col` compiler/stacktrace suffixes.
+    let mut candidate = path;
+    let mut stripped = false;
+    for _ in 0..2 {
+        let Some((head, tail)) = candidate.rsplit_once(':') else { break };
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) && !head.is_empty() {
+            candidate = head;
+            stripped = true;
+        } else {
+            break;
+        }
+    }
+    stripped.then(|| candidate.to_owned())
 }
 
 impl TransferObserver for TaskContext {
@@ -1771,5 +1849,35 @@ mod tests {
         assert_eq!(entries[0].kind, SftpEntryKind::Directory);
         assert_eq!(entries[1].name, "a.txt");
         assert_eq!(entries[2].kind, SftpEntryKind::Symlink);
+    }
+
+    #[test]
+    fn remote_jump_directory_resolves_files_to_parent_and_strips_line_suffixes() {
+        use super::{remote_jump_directory_for_kind, strip_remote_line_suffix};
+        assert_eq!(
+            remote_jump_directory_for_kind("/home/alice/project", true),
+            ("/home/alice/project".into(), None)
+        );
+        assert_eq!(
+            remote_jump_directory_for_kind("/home/alice/project/main.rs", false),
+            ("/home/alice/project".into(), Some("/home/alice/project/main.rs".into()))
+        );
+        assert_eq!(
+            remote_jump_directory_for_kind("/single.txt", false),
+            ("/".into(), Some("/single.txt".into()))
+        );
+        assert_eq!(
+            strip_remote_line_suffix("/srv/app/main.rs:42:10").as_deref(),
+            Some("/srv/app/main.rs")
+        );
+        assert_eq!(
+            strip_remote_line_suffix("/srv/app/main.rs:42").as_deref(),
+            Some("/srv/app/main.rs")
+        );
+        assert_eq!(
+            strip_remote_line_suffix("/srv/app/main.rs(121 行)").as_deref(),
+            Some("/srv/app/main.rs")
+        );
+        assert_eq!(strip_remote_line_suffix("/srv/app/main.rs"), None);
     }
 }

@@ -94,7 +94,7 @@ impl NebulaWorkspace {
                     if self.remote_transfer_target_matches(target)
                         && self.remote_browser.path == snapshot.path
                     {
-                        self.remote_browser.entries = snapshot.entries.clone();
+                        self.remote_browser.set_entries(snapshot.entries.clone());
                         let rows = self.remote_rows();
                         let paths: Vec<_> = rows.iter().map(|row| row.path.as_str()).collect();
                         self.remote_browser.selection.retain(&paths);

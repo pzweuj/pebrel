@@ -81,6 +81,38 @@ pub fn open_local_path(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Resolve the directory to open for a local path link.
+///
+/// Directories open directly; files resolve to their containing directory so
+/// terminal Ctrl+click jumps to the folder rather than launching the file.
+pub fn local_directory_for_path(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        return path.to_path_buf();
+    }
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Open a local directory directly, or open the containing directory for a file.
+pub fn open_local_directory_for_path(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return crate::platform::file_manager::open(path);
+    }
+    match crate::platform::file_manager::reveal(path) {
+        Ok(()) => Ok(()),
+        Err(reveal_err) => {
+            let parent = local_directory_for_path(path);
+            if parent != path {
+                crate::platform::file_manager::open(&parent).or(Err(reveal_err))
+            } else {
+                Err(reveal_err)
+            }
+        },
+    }
+}
+
 /// Detailed error outcomes for local link opening attempts.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LocalLinkError {
@@ -279,6 +311,23 @@ pub fn try_open_local_link_with_cwd(
         LinkTargetKind::LocalExisting(path) => {
             Some(open_local_path(&path).map_err(|e| LocalLinkError::OpenFailed(e.to_string())))
         },
+        LinkTargetKind::LocalMissing(path) => Some(Err(LocalLinkError::FileNotFound(path))),
+        LinkTargetKind::RelativePath(rel) => Some(Err(LocalLinkError::MissingCwd(rel))),
+        LinkTargetKind::ProtocolUri(_) | LinkTargetKind::Unrecognized(_) => None,
+    }
+}
+
+/// Like [`try_open_local_link_with_cwd`], but when the target is a file, jumps to
+/// its containing directory instead of launching the file itself.
+pub fn try_open_local_directory_link_with_cwd(
+    text: &str,
+    cwd: Option<&Path>,
+) -> Option<Result<(), LocalLinkError>> {
+    match classify_link_target_with_cwd(text, cwd) {
+        LinkTargetKind::LocalExisting(path) => Some(
+            open_local_directory_for_path(&path)
+                .map_err(|e| LocalLinkError::OpenFailed(e.to_string())),
+        ),
         LinkTargetKind::LocalMissing(path) => Some(Err(LocalLinkError::FileNotFound(path))),
         LinkTargetKind::RelativePath(rel) => Some(Err(LocalLinkError::MissingCwd(rel))),
         LinkTargetKind::ProtocolUri(_) | LinkTargetKind::Unrecognized(_) => None,
@@ -1168,5 +1217,15 @@ mod tests {
                 LinkTargetKind::LocalMissing(PathBuf::from(r"D:\docs\需求（草案）.md"))
             );
         }
+    }
+
+    #[test]
+    fn local_directory_for_path_returns_parent_for_files_and_self_for_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "hello").unwrap();
+
+        assert_eq!(local_directory_for_path(dir.path()), dir.path());
+        assert_eq!(local_directory_for_path(&file), dir.path());
     }
 }

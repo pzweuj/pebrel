@@ -4,6 +4,52 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.7 - 2026-11-25
+
+### English
+
+#### Added
+
+- Add a “New SSH” button to both the Ctrl+K launcher and the startup screen, opening the SSH host creation form directly.
+- Make the SFTP “Name” and “Size” column headers clickable to sort entries and toggle between ascending and descending order.
+- Add an opt-in, unchecked-by-default “Configure AI agent integrations” task to the Windows installer; installing or launching Pebrel no longer modifies AI agent harness configs unless enabled.
+
+#### Fixed
+
+- Route Ctrl+left-click on paths (including `~`) inside SSH terminals to the SFTP browser instead of expanding `~` to the local user folder; clicking a file path now jumps to its containing directory in both local and SSH sessions.
+- Fix the Simplified Chinese SFTP size column header from “字号” to “大小”.
+
+#### Improved
+
+- Extend top session tabs flush to the top edge of the title bar and remove the active top border line.
+- Align the SSH terminal bottom status bar height (`40px`) with the SFTP bottom status dock.
+- Rename the SFTP “Reload” action to “Refresh” (“重新读取” → “刷新”).
+- Default the Ctrl+K launcher and startup screen filter to SSH.
+
+### 中文
+
+#### 新增
+
+- 在 Ctrl+K 启动器与软件启动界面新增「新建 SSH」按钮，可直接打开新建 SSH 主机表单。
+- SFTP 列表的「名称」与「大小」表头支持点击排序，多次点击在升序（A→Z / 从小到大）与降序（Z→A / 从大到小）间切换。
+- Windows 安装向导新增默认未勾选的「配置 AI Agent 集成」选项；默认安装与启动不再自动修改第三方 Agent 配置文件。
+
+#### 修复
+
+- 修复 SSH 终端中 Ctrl+左键点击路径（含 `~`）时错误指向本机用户目录的问题，改为在 SFTP 面板中解析远端路径；本地与 SSH 会话中点击文件路径均跳转到文件所在目录。
+- 修正 SFTP 列表中文表头「字号」为「大小」。
+
+#### 改进
+
+- 顶部终端标签取消上方横条与顶部留空，直接贴齐标题栏顶部。
+- 调整 SSH 终端底部状态栏高度（`40px`），与 SFTP 底部信息栏高度对齐。
+- 将 SFTP「重新读取」按钮与重试提示统一改为「刷新」。
+- Ctrl+K 与软件启动界面默认选中 SSH 分类。
+
+### Contributors
+
+Local build from the current working tree. / 基于当前工作区构建。
+
 ## 2.6.6 - 2026-11-24
 
 ### English

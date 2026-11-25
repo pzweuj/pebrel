@@ -244,6 +244,8 @@ pub enum TerminalViewEvent {
     ProgressChanged(crate::taskbar::TaskProgress),
     /// 远端 rz/sz 发起的 ZMODEM 已被终端核心取消；宿主负责提示用户。
     ZmodemCancelled,
+    /// Ctrl+左键点击了 SSH 终端里的远端路径；由宿主在 SFTP 面板跳转到该目录（文件则跳转到其所在目录）。
+    OpenRemotePath(String),
 }
 
 /// 会话种类：本地 shell 或 SSH 直连（russh，共享旧壳业务层）。

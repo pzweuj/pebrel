@@ -191,6 +191,97 @@ pub(super) fn open_hint_match(
     dispatch_hint_action(hint.action(), hint.hyperlink().is_some(), text, cwd, window, cx);
 }
 
+/// Extract a remote path target for an SSH pane's terminal link click.
+///
+/// Web/protocol URIs and internal actions (like Copy) return `None` so they stay
+/// on the normal local dispatch path. Every filesystem path — including `~`,
+/// `~/...`, absolute POSIX paths, relative paths and `file:` hyperlinks — returns
+/// `Some` so SSH panes never expand `~` against the local machine's home folder.
+pub(super) fn ssh_link_target(hint: &HintMatch, text: &str) -> Option<String> {
+    ssh_link_target_for_action(hint.action(), hint.hyperlink().map(|link| link.uri()), text)
+}
+
+fn ssh_link_target_for_action(
+    action: &HintAction,
+    hyperlink_uri: Option<&str>,
+    text: &str,
+) -> Option<String> {
+    if action != &HintAction::Command(default_hint_command()) {
+        return None;
+    }
+    let raw = hyperlink_uri.unwrap_or(text);
+    let target = crate::file_uri::extract_link_target(raw)
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\''));
+    if target.is_empty() || crate::file_uri::is_web_or_protocol_uri(target) {
+        return None;
+    }
+    if let Some(remote_from_uri) = remote_path_from_file_uri(target) {
+        return Some(remote_from_uri);
+    }
+    Some(target.to_owned())
+}
+
+fn remote_path_from_file_uri(uri: &str) -> Option<String> {
+    let bytes = uri.as_bytes();
+    if bytes.len() < 5 || !bytes[..5].eq_ignore_ascii_case(b"file:") {
+        return None;
+    }
+    let rest = &uri[5..];
+    let path_part = if let Some(after_slashes) = rest.strip_prefix("//") {
+        if let Some(tail) =
+            after_slashes.strip_prefix("~/").or_else(|| after_slashes.strip_prefix("/~/"))
+        {
+            return Some(format!("~/{}", percent_decode_path(tail)));
+        }
+        if after_slashes == "~" || after_slashes == "/~" {
+            return Some("~".to_owned());
+        }
+        let slash = after_slashes.find('/')?;
+        &after_slashes[slash..]
+    } else if rest.starts_with('/') {
+        rest
+    } else {
+        return None;
+    };
+    let decoded = percent_decode_path(path_part);
+    if let Some(tail) = decoded.strip_prefix("/~/") {
+        Some(format!("~/{tail}"))
+    } else if decoded == "/~" {
+        Some("~".to_owned())
+    } else {
+        Some(decoded)
+    }
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex_nibble(bytes[index + 1]), hex_nibble(bytes[index + 2]))
+        {
+            out.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// `wsl_distro` is the pane's spawn-time snapshot, so bare `wsl` and a WSL
 /// default shell resolve prompt paths in the distribution they actually run.
 fn wsl_absolute_target(text: &str, wsl_distro: Option<&str>) -> Option<String> {
@@ -244,6 +335,38 @@ mod path_tests {
         assert_eq!(link_base_directory(r"D:\host", Some("Debian"), host), host());
         assert_eq!(link_base_directory("/home/dev", None, host), host());
     }
+
+    #[test]
+    fn ssh_link_targets_keep_remote_tilde_and_file_uris_off_local_filesystem() {
+        let open = HintAction::Command(default_hint_command());
+        assert_eq!(ssh_link_target_for_action(&open, None, "~").as_deref(), Some("~"));
+        assert_eq!(
+            ssh_link_target_for_action(&open, None, "~/app/main.rs").as_deref(),
+            Some("~/app/main.rs")
+        );
+        assert_eq!(
+            ssh_link_target_for_action(&open, None, "/var/log/nginx/error.log").as_deref(),
+            Some("/var/log/nginx/error.log")
+        );
+        assert_eq!(
+            ssh_link_target_for_action(
+                &open,
+                Some("file://remote-box/home/alice/my%20file.txt"),
+                "my file.txt"
+            )
+            .as_deref(),
+            Some("/home/alice/my file.txt")
+        );
+        assert_eq!(
+            ssh_link_target_for_action(&open, None, "file:///~/notes.txt").as_deref(),
+            Some("~/notes.txt")
+        );
+        assert!(ssh_link_target_for_action(&open, None, "https://example.com/docs").is_none());
+        assert!(
+            ssh_link_target_for_action(&HintAction::Action(HintInternalAction::Copy), None, "~")
+                .is_none()
+        );
+    }
 }
 
 fn dispatch_hint_action(
@@ -269,7 +392,7 @@ fn dispatch_hint_action(
     let task = cx.background_executor().spawn(async move {
         let target = if command == default_hint_command() {
             if let Some(result) =
-                crate::file_uri::try_open_local_link_with_cwd(&text, cwd.as_deref())
+                crate::file_uri::try_open_local_directory_link_with_cwd(&text, cwd.as_deref())
             {
                 return result.map_err(|error| error.localized_message(language));
             }

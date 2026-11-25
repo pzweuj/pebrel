@@ -53,7 +53,7 @@ fn heal_all() {
         },
     };
     settings::heal_enabled(&raw);
-    if raw.bool_on("ai_hooks") == Some(false) {
+    if !AgentHook::global_enabled(&raw) {
         return;
     }
     for (agent, path, result) in ensure_runtime_skills() {

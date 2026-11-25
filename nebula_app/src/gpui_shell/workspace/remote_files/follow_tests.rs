@@ -1015,3 +1015,112 @@ fn clicking_outside_remote_path_editor_cancels_editing_without_blocking_target(
             .read_with(&fixture.window, |workspace, _| workspace.remote_path.is_none())
     );
 }
+
+#[gpui::test]
+fn sftp_bottom_status_bar_aligns_height_with_terminal_session_status(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    listed(&mut fixture, "/srv/Alpha 中");
+    fixture.window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let terminal_status = fixture
+        .window
+        .debug_bounds("session-status")
+        .expect("terminal SSH session status strip");
+    let sftp_status = fixture
+        .window
+        .debug_bounds("remote-files-status-dock")
+        .expect("SFTP bottom status dock");
+    assert_eq!(terminal_status.size.height, px(40.0));
+    assert_eq!(sftp_status.size.height, terminal_status.size.height);
+    assert_eq!(sftp_status.top(), terminal_status.top());
+    assert_eq!(sftp_status.bottom(), terminal_status.bottom());
+}
+
+#[gpui::test]
+fn clicking_sftp_column_headers_toggles_name_and_size_sort_order(cx: &mut TestAppContext) {
+    let mut fixture = open(cx);
+    listed(&mut fixture, "/srv/Alpha 中");
+    fixture.workspace.update(&mut fixture.window, |workspace, cx| {
+        workspace.remote_browser.set_entries(vec![
+            SftpEntry {
+                name: "zeta.txt".into(),
+                path: "/srv/Alpha 中/zeta.txt".into(),
+                kind: SftpEntryKind::File,
+                size: 100,
+                modified: 0,
+                permissions: String::new(),
+                is_parent: false,
+            },
+            SftpEntry {
+                name: "alpha.txt".into(),
+                path: "/srv/Alpha 中/alpha.txt".into(),
+                kind: SftpEntryKind::File,
+                size: 5000,
+                modified: 0,
+                permissions: String::new(),
+                is_parent: false,
+            },
+            SftpEntry {
+                name: "beta.txt".into(),
+                path: "/srv/Alpha 中/beta.txt".into(),
+                kind: SftpEntryKind::File,
+                size: 10,
+                modified: 0,
+                permissions: String::new(),
+                is_parent: false,
+            },
+            SftpEntry {
+                name: "docs".into(),
+                path: "/srv/Alpha 中/docs".into(),
+                kind: SftpEntryKind::Directory,
+                size: 0,
+                modified: 0,
+                permissions: String::new(),
+                is_parent: false,
+            },
+        ]);
+        cx.notify();
+    });
+    let draw = |fixture: &mut Fixture| {
+        fixture.window.run_until_parked();
+        fixture.window.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+    let names = |fixture: &Fixture| {
+        fixture.workspace.read_with(&fixture.window, |workspace, _| {
+            workspace.remote_browser.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>()
+        })
+    };
+
+    draw(&mut fixture);
+    // Default: Name ascending (A -> Z), directory first.
+    assert_eq!(names(&fixture), ["docs", "alpha.txt", "beta.txt", "zeta.txt"]);
+
+    // Click Name header: toggles to Name descending (Z -> A).
+    let name_header = fixture.window.debug_bounds("remote-files-sort-name").unwrap();
+    fixture.window.simulate_click(name_header.center(), gpui::Modifiers::default());
+    draw(&mut fixture);
+    assert_eq!(names(&fixture), ["docs", "zeta.txt", "beta.txt", "alpha.txt"]);
+
+    // Click Name header again: toggles back to Name ascending (A -> Z).
+    let name_header = fixture.window.debug_bounds("remote-files-sort-name").unwrap();
+    fixture.window.simulate_click(name_header.center(), gpui::Modifiers::default());
+    draw(&mut fixture);
+    assert_eq!(names(&fixture), ["docs", "alpha.txt", "beta.txt", "zeta.txt"]);
+
+    // Click Size header: switches to Size ascending (smallest -> largest).
+    let size_header = fixture.window.debug_bounds("remote-files-sort-size").unwrap();
+    fixture.window.simulate_click(size_header.center(), gpui::Modifiers::default());
+    draw(&mut fixture);
+    assert_eq!(names(&fixture), ["docs", "beta.txt", "zeta.txt", "alpha.txt"]);
+
+    // Click Size header again: toggles to Size descending (largest -> smallest).
+    let size_header = fixture.window.debug_bounds("remote-files-sort-size").unwrap();
+    fixture.window.simulate_click(size_header.center(), gpui::Modifiers::default());
+    draw(&mut fixture);
+    assert_eq!(names(&fixture), ["docs", "alpha.txt", "zeta.txt", "beta.txt"]);
+}

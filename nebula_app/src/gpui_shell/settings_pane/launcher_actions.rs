@@ -13,6 +13,20 @@ impl SettingsPane {
         cx.notify();
     }
 
+    pub(in crate::gpui_shell) fn create_launcher_ssh(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_search_input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.search_origin_section = None;
+        self.active_section = SECTION_IDS.iter().position(|section| *section == "ssh").unwrap();
+        self.ssh_hosts = crate::gpui_shell::ssh_hosts::SshHostLists::load();
+        self.ssh_delete_confirm = None;
+        self.open_ssh_editor(None, window, cx);
+        cx.notify();
+    }
+
     pub(in crate::gpui_shell) fn manage_launcher_ssh(
         &mut self,
         host: String,

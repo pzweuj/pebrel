@@ -980,6 +980,7 @@
     "set_default": "既定のシェルに設定",
     "current_default": "現在の既定のシェル",
     "connect": "接続",
+    "new_ssh": "新規 SSH",
     "edit": "編集",
     "delete": "削除",
     "default_saved": "{shell} を既定のシェルに設定しました。",
@@ -1355,7 +1356,7 @@
   "remote": {
     "locating": "リモートディレクトリを特定中…",
     "parent": "1 つ上の階層へ",
-    "reread": "再読み込み",
+    "reread": "更新",
     "upload_files": "ファイルをアップロード",
     "upload_folder": "フォルダーをアップロード",
     "download": "このコンピューターにダウンロード",
@@ -1366,7 +1367,7 @@
     "preparing": "転送を準備中…",
     "reading": "リモートディレクトリを読み込み中…",
     "empty": "このディレクトリは空です。",
-    "error_retry": "{error}（右上の [再読み込み] をクリックして再試行）",
+    "error_retry": "{error}（右上の [更新] をクリックして再試行）",
     "busy_other": "別のホストが転送中です: {destination}"
   },
   "backup_flow": {
