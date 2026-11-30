@@ -143,13 +143,14 @@ pub fn path_request(token: &str, cwd: &str) -> Option<PathRequest> {
         let trimmed = dir_part.trim_end_matches('/');
         if trimmed.is_empty() { "/".to_owned() } else { trimmed.to_owned() }
     } else {
-        let cwd = cwd.trim_end_matches('/');
-        if cwd.is_empty() || !cwd.starts_with('/') {
+        if !cwd.starts_with('/') {
             // cwd 还没上报，或它根本不是 POSIX 路径（WSL tab 在 shell 发出
             // 第一个 OSC 7 之前就是这样）。相对路径这时无解。
             return None;
         }
+        let cwd = cwd.trim_end_matches('/');
         match dir_part.trim_end_matches('/') {
+            "" if cwd.is_empty() => "/".to_owned(),
             "" => cwd.to_owned(),
             relative => format!("{cwd}/{relative}"),
         }

@@ -4,6 +4,50 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.9 - 2026-11-30
+
+### English
+
+#### Fixed
+
+- When a typed prefix matches both a file in the current directory and an older command, Tab completion now prefers the file. In the completion list, matching paths appear above command history.
+
+### 中文
+
+#### 修复
+
+- 输入的前缀同时匹配当前目录中的文件和历史命令时，Tab 优先补全文件名。补全列表也会把匹配的路径排在历史命令前面。
+
+### Contributors
+
+Local build from the current working tree. / 基于当前工作区构建。
+
+## 2.6.8 - 2026-11-30
+
+### English
+
+#### Fixed
+
+- Fixed a Windows freeze that could occur when opening an SFTP file with its default application or reopening the same file. Reopening uses the local copy and preserves edits awaiting upload.
+
+#### Improved
+
+- Windows crash logs now include the Pebrel version and a stack trace to help diagnose intermittent failures.
+
+### 中文
+
+#### 修复
+
+- 修复 Windows 下从 SFTP 用默认程序首次打开或再次打开文件时可能卡死的问题。再次打开会复用本地副本，保留待上传的修改。
+
+#### 改进
+
+- Windows 崩溃日志新增 Pebrel 版本号和调用栈，便于排查偶发故障。
+
+### Contributors
+
+Local build from the current working tree. / 基于当前工作区构建。
+
 ## 2.6.7 - 2026-11-25
 
 ### English

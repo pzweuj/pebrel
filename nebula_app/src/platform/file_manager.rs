@@ -6,7 +6,7 @@ use super::Platform;
 pub fn open(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        return windows_shell_open(path);
+        return windows_shell_open(path, 0);
     }
     #[cfg(not(windows))]
     {
@@ -21,14 +21,74 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// On Windows, `ShellExecuteW` opens files and folders directly through the
-/// shell association without `explorer.exe`'s non-standard command-line quoting.
-/// When a file extension has no default association (`SE_ERR_NOASSOC` = 31),
-/// fall back to `"openas"` / `explorer.exe` so Windows presents the app picker.
+/// Launch a managed copy on a worker and return its owner after the OS handoff.
+/// File association handlers can run a nested Windows message loop.
+#[cfg(feature = "gpui-shell")]
+pub(crate) async fn open_owned<T: AsRef<Path> + Send + 'static>(file: T) -> std::io::Result<T> {
+    #[cfg(windows)]
+    let launch =
+        |path: &Path| windows_shell_open(path, windows_sys::Win32::UI::Shell::SEE_MASK_NOASYNC);
+    #[cfg(not(windows))]
+    let launch = open;
+    open_owned_with(file, launch).await
+}
+
+#[cfg(feature = "gpui-shell")]
+async fn open_owned_with<T: AsRef<Path> + Send + 'static>(
+    file: T,
+    launch: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
+) -> std::io::Result<T> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::Builder::new().name("file-association".into()).spawn(move || {
+        let result = (|| {
+            #[cfg(windows)]
+            let _apartment = ShellApartment::new()?;
+            launch(file.as_ref())?;
+            Ok(file)
+        })();
+        let _ = tx.send(result);
+    })?;
+    rx.await.map_err(std::io::Error::other)?
+}
+
+#[cfg(all(windows, feature = "gpui-shell"))]
+struct ShellApartment;
+
+#[cfg(all(windows, feature = "gpui-shell"))]
+impl ShellApartment {
+    fn new() -> std::io::Result<Self> {
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+        };
+        let result = unsafe {
+            CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        if result < 0 {
+            return Err(std::io::Error::other(format!(
+                "COM initialization failed (HRESULT {result:#010x})"
+            )));
+        }
+        Ok(Self)
+    }
+}
+
+#[cfg(all(windows, feature = "gpui-shell"))]
+impl Drop for ShellApartment {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
+    }
+}
+
+/// Open through the Windows shell association. On a short-lived STA worker,
+/// SEE_MASK_NOASYNC completes the launch handshake before its apartment exits.
 #[cfg(windows)]
-fn windows_shell_open(path: &Path) -> std::io::Result<()> {
+fn windows_shell_open(path: &Path, flags: u32) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::Foundation::ERROR_NO_ASSOCIATION;
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
@@ -38,43 +98,27 @@ fn windows_shell_open(path: &Path) -> std::io::Result<()> {
     let file = wide(path.as_os_str());
     let directory =
         path.parent().filter(|parent| !parent.as_os_str().is_empty()).map(|p| wide(p.as_os_str()));
-    let directory_ptr = directory.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr());
-
-    let open_verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            open_verb.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            directory_ptr,
-            SW_SHOWNORMAL,
-        )
-    } as isize;
-    if result > 32 {
-        return Ok(());
-    }
-
-    // SE_ERR_NOASSOC (31): no default program registered for this extension.
-    if result == 31 {
-        let openas_verb: Vec<u16> = "openas".encode_utf16().chain(std::iter::once(0)).collect();
-        let openas = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                openas_verb.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                directory_ptr,
-                SW_SHOWNORMAL,
-            )
-        } as isize;
-        if openas > 32 {
-            return Ok(());
+    let execute = |verb: &str| {
+        let verb = wide(verb.as_ref());
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of_val(&info) as u32;
+        info.fMask = flags | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpDirectory = directory.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr());
+        info.nShow = SW_SHOWNORMAL;
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
         }
-        return open_command(Platform::Windows, path).spawn().map(|_| ());
+    };
+    match execute("open") {
+        Err(error) if error.raw_os_error() == Some(ERROR_NO_ASSOCIATION as i32) => {
+            execute("openas").or_else(|_| open_command(Platform::Windows, path).spawn().map(|_| ()))
+        },
+        result => result,
     }
-
-    Err(std::io::Error::other(format!("ShellExecuteW failed with code {result}")))
 }
 
 pub fn reveal(path: &Path) -> std::io::Result<()> {
@@ -145,6 +189,34 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
+
+    #[cfg(feature = "gpui-shell")]
+    #[test]
+    fn external_edit_launch_can_wait_while_the_caller_keeps_running() {
+        use futures::FutureExt as _;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let caller = std::thread::current().id();
+        let (release, wait) = mpsc::channel();
+        let path = std::path::PathBuf::from("edited file.txt");
+        let mut pending = Box::pin(open_owned_with(path.clone(), move |_| {
+            assert_ne!(caller, std::thread::current().id());
+            wait.recv_timeout(Duration::from_secs(5)).map_err(std::io::Error::other)
+        }));
+        assert!(pending.as_mut().now_or_never().is_none());
+        release.send(()).unwrap();
+        assert_eq!(futures::executor::block_on(pending).unwrap(), path);
+    }
+
+    #[cfg(all(windows, feature = "gpui-shell"))]
+    #[test]
+    fn external_edit_shell_reports_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let error =
+            futures::executor::block_on(open_owned(dir.path().join("missing.txt"))).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn open_keeps_the_path_as_one_argument_on_every_platform() {

@@ -315,33 +315,40 @@ fn issue_353_initial_directory_reaches_completion_and_tab_writes_the_suffix(
 ) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("issue353-file.txt"), b"").unwrap();
-    let (view, window, receiver) = open_at(cx, Some(directory.path().to_path_buf()));
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            assert_eq!(view.suggest.cwd, directory.path().to_string_lossy());
-            view.suggest.suggest_env = crate::display::SuggestEnv::Local;
-            view.ghost_enabled = true;
-            view.completion_style = crate::display::CompletionStyle::Inline;
-            feed(view, "❯ cat issue353-f".as_bytes());
-            refresh_completion_from_grid(view, cx);
+    for command in ["cat ", ""] {
+        crate::completion::record_command(
+            &crate::nebula_history::HistoryScope::Local,
+            &format!("{command}issue353-former.txt"),
+            directory.path().to_str().unwrap(),
+        );
+        let (view, window, receiver) = open_at(cx, Some(directory.path().to_path_buf()));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                assert_eq!(view.suggest.cwd, directory.path().to_string_lossy());
+                view.suggest.suggest_env = crate::display::SuggestEnv::Local;
+                view.ghost_enabled = true;
+                view.completion_style = crate::display::CompletionStyle::Inline;
+                feed(view, format!("❯ {command}issue353-f").as_bytes());
+                refresh_completion_from_grid(view, cx);
+            });
         });
-    });
-    window.run_until_parked();
-    window.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            assert_eq!(view.suggest.suggestion, "ile.txt");
-            view.on_terminal_tab(&TerminalTab, window, cx);
-            let input: Vec<u8> = receiver
-                .try_iter()
-                .filter_map(|msg| match msg {
-                    Msg::Input(bytes) => Some(bytes.into_owned()),
-                    _ => None,
-                })
-                .flatten()
-                .collect();
-            assert_eq!(input, b"ile.txt", "Tab accepts without executing the command");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                assert_eq!(view.suggest.suggestion, "ile.txt");
+                view.on_terminal_tab(&TerminalTab, window, cx);
+                let input: Vec<u8> = receiver
+                    .try_iter()
+                    .filter_map(|msg| match msg {
+                        Msg::Input(bytes) => Some(bytes.into_owned()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                assert_eq!(input, b"ile.txt", "Tab accepts without executing the command");
+            });
         });
-    });
+    }
 }
 
 #[gpui::test]

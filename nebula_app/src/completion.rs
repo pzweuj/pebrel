@@ -237,6 +237,7 @@ impl Request {
                     self.syntax,
                     &shared().directories,
                     self.style,
+                    context.input(),
                     Some(context),
                     &|| cancellation.is_cancelled(),
                 );

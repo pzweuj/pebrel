@@ -1,3 +1,4 @@
+use std::backtrace::Backtrace;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::{io, panic, ptr, thread};
@@ -40,7 +41,17 @@ pub fn attach_handler() {
         let message = panic_info.to_string();
         let _ = writeln!(io::stderr(), "{message}");
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&panic_log) {
-            let _ = writeln!(file, "{message}\n");
+            // Both a nested Win32 callback and its caller are still on this stack.
+            // Capture here, before the hook starts the dialog thread or unwinds.
+            let _ = writeln!(
+                file,
+                "{} {} pid={} thread={:?}\n{message}\n{}\n",
+                crate::brand::NAME,
+                env!("CARGO_PKG_VERSION"),
+                std::process::id(),
+                thread::current().id(),
+                Backtrace::force_capture(),
+            );
         }
 
         let dialog_message = win32_string(&format!("{message}\n\nPress Ctrl-C to Copy"));

@@ -12,20 +12,13 @@ pub(crate) fn complete(
     syntax: ShellSyntax,
     history: &DirectoryHistory,
     style: crate::display::CompletionStyle,
+    context: &CommandContext,
     semantic: Option<&Context>,
     cancelled: &dyn Fn() -> bool,
 ) -> (Vec<SemanticSuggestion>, Option<String>) {
     if cancelled() {
         return (Vec::new(), None);
     }
-    let parsed;
-    let context = if let Some(semantic) = semantic {
-        semantic.input()
-    } else {
-        parsed = CommandContext::parse(input.line, input.line.len(), syntax);
-        let Some(context) = parsed.as_ref() else { return (Vec::new(), None) };
-        context
-    };
     let want_dir = semantic.map_or_else(
         || crate::display::nebula_path_wants_directory(input.line),
         |context| matches!(context.source, Source::Paths { directories_only: true }),
@@ -64,9 +57,7 @@ pub(crate) fn complete(
     };
     if !input.env.is_this_machine() {
         // 方言未知时只插入通用字面量；绝不能落到宿主目录扫描。
-        if !input.env.can_query_remote_paths()
-            || crate::display::nebula_is_command_position(input.line) && !prefix.contains('/')
-        {
+        if !input.env.can_query_remote_paths() {
             return (Vec::new(), None);
         }
         let Some(request) = crate::remote_dirs::path_request(prefix, &cwd) else {

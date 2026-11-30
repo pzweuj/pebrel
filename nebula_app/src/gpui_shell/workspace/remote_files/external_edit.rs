@@ -2,8 +2,10 @@
 //! copy for saves, and prompt (or auto-upload) to sync changes back to the server.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use tempfile::TempDir;
 
 use gpui_component::dialog::CancelDialog;
 
@@ -24,13 +26,12 @@ enum ChangeAction {
 }
 
 struct ExternalEditSession {
-    id: u64,
     destination: String,
     remote_path: String,
     canonical_remote_path: String,
     name: String,
     local_path: PathBuf,
-    temp_dir: PathBuf,
+    temp_dir: Arc<TempDir>,
     permissions: Option<u32>,
     last_synced_hash: [u8; 32],
     last_prompted_hash: [u8; 32],
@@ -67,10 +68,18 @@ impl ExternalEditSession {
     }
 }
 
-impl Drop for ExternalEditSession {
-    fn drop(&mut self) {
-        self.watcher = None;
-        let _ = std::fs::remove_dir_all(&self.temp_dir);
+/// Keep the local copy alive through the OS launch, even if the window closes.
+enum EditCopy {
+    Watched { path: PathBuf, _directory: Arc<TempDir> },
+    Downloaded { file: ExternalEditFile, directory: Arc<TempDir> },
+}
+
+impl AsRef<Path> for EditCopy {
+    fn as_ref(&self) -> &Path {
+        match self {
+            Self::Watched { path, .. } => path,
+            Self::Downloaded { file, .. } => &file.local_path,
+        }
     }
 }
 
@@ -87,19 +96,18 @@ impl ExternalEditManager {
         self.next_id
     }
 
-    fn find_by_remote(&self, destination: &str, remote_path: &str) -> Option<u64> {
+    fn watched_copy(&self, destination: &str, remote_path: &str) -> Option<EditCopy> {
         self.sessions
             .values()
             .find(|session| {
-                session.destination == destination && session.remote_path == remote_path
+                session.destination == destination
+                    && session.remote_path == remote_path
+                    && session.local_path.is_file()
             })
-            .map(|session| session.id)
-    }
-
-    fn temp_dir_for(&self, id: u64) -> PathBuf {
-        std::env::temp_dir()
-            .join("pebrel-sftp-edit")
-            .join(format!("pid-{}-{id}", std::process::id()))
+            .map(|session| EditCopy::Watched {
+                path: session.local_path.clone(),
+                _directory: session.temp_dir.clone(),
+            })
     }
 }
 
@@ -121,128 +129,78 @@ impl NebulaWorkspace {
         }
         let language = crate::gpui_shell::config::ui_language(cx);
 
-        // If this remote file is already actively watched with a local copy on disk,
-        // reopen the existing copy so unsaved/un-uploaded edits are never clobbered.
-        if let Some(existing_id) =
-            self.remote_browser.external_edits.find_by_remote(&destination, &entry.path)
-            && let Some(session) = self.remote_browser.external_edits.sessions.get(&existing_id)
-            && session.local_path.is_file()
-        {
-            let local_path = session.local_path.clone();
-            let name = session.name.clone();
-            match crate::platform::file_manager::open(&local_path) {
-                Ok(()) => {
-                    crate::gpui_shell::toast::toast(
-                        window,
-                        cx,
-                        crate::display::ToastKind::Info,
-                        language.format(Message::RemoteOpenWithDefaultWatching, &[("name", &name)]),
-                    );
-                },
-                Err(error) => {
-                    crate::gpui_shell::toast::toast(
-                        window,
-                        cx,
-                        crate::display::ToastKind::Warning,
-                        language.format(
-                            Message::RemoteOpenWithDefaultFailed,
-                            &[("name", &name), ("error", &error.to_string())],
-                        ),
-                    );
-                },
-            }
+        let key = (destination.clone(), entry.path.clone());
+        if !self.remote_browser.external_edits.in_flight.insert(key.clone()) {
             return;
         }
 
-        let inflight_key = (destination.clone(), entry.path.clone());
-        if !self.remote_browser.external_edits.in_flight.insert(inflight_key.clone()) {
-            return;
+        let existing = self.remote_browser.external_edits.watched_copy(&destination, &entry.path);
+        if existing.is_none() {
+            crate::gpui_shell::toast::toast(
+                window,
+                cx,
+                crate::display::ToastKind::Info,
+                language
+                    .format(Message::RemoteOpenWithDefaultDownloading, &[("name", &entry.name)]),
+            );
         }
 
-        let edit_id = self.remote_browser.external_edits.allocate_id();
-        let temp_dir = self.remote_browser.external_edits.temp_dir_for(edit_id);
-        let remote_path = entry.path.clone();
-        let display_name = entry.name.clone();
-
-        crate::gpui_shell::toast::toast(
-            window,
-            cx,
-            crate::display::ToastKind::Info,
-            language.format(Message::RemoteOpenWithDefaultDownloading, &[("name", &display_name)]),
-        );
-
-        let download_destination = destination.clone();
-        let download_remote = remote_path.clone();
-        let download_temp = temp_dir.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let downloaded = remote_call(move || async move {
-                download_for_external_edit(&download_destination, &download_remote, &download_temp)
+            let prepared = match existing {
+                Some(copy) => Ok(copy),
+                None => remote_call(move || async move {
+                    let directory = tempfile::Builder::new()
+                        .prefix("pebrel-sftp-edit-")
+                        .tempdir()
+                        .map_err(|error| error.to_string())?;
+                    let file =
+                        download_for_external_edit(&destination, &entry.path, directory.path())
+                            .await?;
+                    Ok(EditCopy::Downloaded { file, directory: Arc::new(directory) })
+                })
+                .await
+                .unwrap_or_else(|| {
+                    Err(language.text(Message::FilesRemoteConnectionUnavailable).to_owned())
+                }),
+            };
+            // A download can finish after the workspace has been destroyed.
+            if this.upgrade().is_none() {
+                return;
+            }
+            let opened = match prepared {
+                Ok(copy) => crate::platform::file_manager::open_owned(copy)
                     .await
-            })
-            .await;
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            };
 
             let _ = this.update_in(cx, |workspace, window, cx| {
-                workspace.remote_browser.external_edits.in_flight.remove(&inflight_key);
+                workspace.remote_browser.external_edits.in_flight.remove(&key);
                 let language = crate::gpui_shell::config::ui_language(cx);
-                let file = match downloaded {
-                    Some(Ok(file)) => file,
-                    Some(Err(error)) => {
-                        let _ = std::fs::remove_dir_all(&temp_dir);
-                        crate::gpui_shell::toast::toast(
-                            window,
-                            cx,
-                            crate::display::ToastKind::Warning,
+                let (kind, message) = match opened {
+                    Ok(copy) => {
+                        if let EditCopy::Downloaded { file, directory } = copy {
+                            let id = workspace.remote_browser.external_edits.allocate_id();
+                            workspace
+                                .register_external_edit_session(id, directory, file, window, cx);
+                        }
+                        (
+                            crate::display::ToastKind::Info,
                             language.format(
-                                Message::RemoteOpenWithDefaultFailed,
-                                &[("name", &display_name), ("error", &error)],
+                                Message::RemoteOpenWithDefaultWatching,
+                                &[("name", &entry.name)],
                             ),
-                        );
-                        return;
+                        )
                     },
-                    None => {
-                        let _ = std::fs::remove_dir_all(&temp_dir);
-                        crate::gpui_shell::toast::toast(
-                            window,
-                            cx,
-                            crate::display::ToastKind::Warning,
-                            language.format(
-                                Message::RemoteOpenWithDefaultFailed,
-                                &[
-                                    ("name", &display_name),
-                                    (
-                                        "error",
-                                        language.text(Message::FilesRemoteConnectionUnavailable),
-                                    ),
-                                ],
-                            ),
-                        );
-                        return;
-                    },
-                };
-
-                if let Err(error) = crate::platform::file_manager::open(&file.local_path) {
-                    let _ = std::fs::remove_dir_all(&temp_dir);
-                    crate::gpui_shell::toast::toast(
-                        window,
-                        cx,
+                    Err(error) => (
                         crate::display::ToastKind::Warning,
                         language.format(
                             Message::RemoteOpenWithDefaultFailed,
-                            &[("name", &file.name), ("error", &error.to_string())],
+                            &[("name", &entry.name), ("error", &error)],
                         ),
-                    );
-                    return;
-                }
-
-                let opened_name = file.name.clone();
-                workspace.register_external_edit_session(edit_id, temp_dir, file, window, cx);
-                crate::gpui_shell::toast::toast(
-                    window,
-                    cx,
-                    crate::display::ToastKind::Info,
-                    language
-                        .format(Message::RemoteOpenWithDefaultWatching, &[("name", &opened_name)]),
-                );
+                    ),
+                };
+                crate::gpui_shell::toast::toast(window, cx, kind, message);
             });
         })
         .detach();
@@ -251,7 +209,7 @@ impl NebulaWorkspace {
     fn register_external_edit_session(
         &mut self,
         id: u64,
-        temp_dir: PathBuf,
+        temp_dir: Arc<TempDir>,
         file: ExternalEditFile,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -259,7 +217,6 @@ impl NebulaWorkspace {
         let local_path = file.local_path.clone();
         let initial_meta = Some((file.size, file.modified));
         let session = ExternalEditSession {
-            id,
             destination: file.destination,
             remote_path: file.remote_path,
             canonical_remote_path: file.canonical_remote_path,
@@ -592,14 +549,13 @@ impl NebulaWorkspace {
 mod tests {
     use super::*;
 
-    fn test_session(temp_dir: PathBuf) -> ExternalEditSession {
+    fn test_session(temp_dir: Arc<TempDir>) -> ExternalEditSession {
         ExternalEditSession {
-            id: 1,
             destination: "dev@host".to_owned(),
             remote_path: "/srv/app.conf".to_owned(),
             canonical_remote_path: "/srv/app.conf".to_owned(),
             name: "app.conf".to_owned(),
-            local_path: temp_dir.join("app.conf"),
+            local_path: temp_dir.path().join("app.conf"),
             temp_dir,
             permissions: Some(0o644),
             last_synced_hash: [1u8; 32],
@@ -613,9 +569,27 @@ mod tests {
     }
 
     #[test]
+    fn reopening_keeps_the_edited_copy_alive_through_window_close() {
+        let directory = Arc::new(tempfile::tempdir().unwrap());
+        let session = test_session(directory);
+        let path = session.local_path.clone();
+        std::fs::write(&path, b"local edits awaiting upload").unwrap();
+        let mut edits = ExternalEditManager::default();
+        edits.sessions.insert(1, session);
+        assert!(edits.watched_copy("other@host", "/srv/app.conf").is_none());
+        let copy = edits.watched_copy("dev@host", "/srv/app.conf").unwrap();
+        drop(edits);
+        assert_eq!(copy.as_ref(), path);
+        assert_eq!(std::fs::read(copy.as_ref()).unwrap(), b"local edits awaiting upload");
+        drop(copy);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn change_state_machine_deduplicates_prompts_and_honors_auto_upload() {
-        let dir = tempfile::tempdir().unwrap().keep();
-        let mut session = test_session(dir.clone());
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dir = temp_dir.path().to_owned();
+        let mut session = test_session(Arc::new(temp_dir));
 
         // Same content as last synced: never prompt.
         assert_eq!(session.decide_change([1u8; 32], 10, None), ChangeAction::None);
