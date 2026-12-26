@@ -4,6 +4,52 @@ Every release entry is provided in English and Simplified Chinese.
 
 每个版本条目均同时提供英文和简体中文说明。
 
+## 2.6.11 - 2026-12-20
+
+### English
+
+#### Fixed
+
+- Editing an SSH host from the launcher and saving a new username, address, or port now updates the inline search box in the SSH hosts page so the updated host stays visible without clearing the search filter. Duplicated hosts now filter by their connection address, and creating a new SSH host from the launcher clears any previous search text. Unrelated manual search filters, cancelled edits, and validation failures keep the search box unchanged.
+
+### 中文
+
+#### 修复
+
+- 修复从启动器编辑 SSH 主机并修改用户名、地址或端口保存后，SSH 主机页右侧搜索框仍停留在旧地址导致看不到已编辑主机的问题；现在保存后会自动同步为新地址并保持结果可见。复制的主机改为按连接地址筛选，从启动器新建 SSH 主机时会清空残留搜索词；手动输入的其他筛选词、取消编辑或校验失败时搜索框保持不变。
+
+### Contributors
+
+Local build from the current working tree. / 基于当前工作区构建。
+
+## 2.6.10 - 2026-12-07
+
+### English
+
+#### Fixed
+
+- Reopening an SFTP file with its default application now downloads the latest version from the server when the local temporary copy has no unsynced edits, instead of reopening an outdated file from the previous temporary folder. Pending local edits are still preserved.
+
+#### Improved
+
+- SFTP overwrite confirmation dialogs for uploads, downloads, and remote copies no longer close when clicking outside the dialog; the Cancel button and Escape key still dismiss them.
+- When Pebrel is unfocused or behind another window (for example during file drag-and-drop), opening an SFTP overwrite confirmation brings Pebrel to the front and falls back to taskbar attention and a clickable system notification if the system prevents focusing the window.
+
+### 中文
+
+#### 修复
+
+- 修复从 SFTP 使用默认应用再次打开文件时，若本地临时副本没有未同步修改仍打开旧临时目录缓存版本的问题；现在会从服务器重新获取最新版本，并继续保留未上传的本地修改。
+
+#### 改进
+
+- SFTP 上传、下载与远端复制的覆盖确认弹窗不再因点击弹窗外空白区域而关闭，仍可通过“取消”按钮或 `Esc` 键退出。
+- 当 Pebrel 处于后台或被其他窗口遮挡时（例如拖入文件触发同名冲突），弹出 SFTP 覆盖确认框会自动将窗口提到前台；若系统阻止窗口获取焦点，会进一步触发任务栏闪烁与可点击的系统通知提醒。
+
+### Contributors
+
+Local build from the current working tree. / 基于当前工作区构建。
+
 ## 2.6.9 - 2026-11-30
 
 ### English

@@ -167,8 +167,36 @@ impl SettingsPane {
     ) {
         self.ssh_library.scope = HostScope::All;
         self.ssh_library.group_filter = None;
-        self.ssh_library.search.update(cx, |input, cx| input.set_value(host, window, cx));
+        let query = self.ssh_hosts.profiles.connection_destination(host).to_owned();
+        self.ssh_library.search.update(cx, |input, cx| input.set_value(query, window, cx));
         self.ssh_library.reset_scroll();
+    }
+
+    /// Keep the inline host search aligned when an edited host's address changes
+    /// while the filter is pinned to the host's previous identity or address.
+    pub(super) fn sync_ssh_library_search_after_save(
+        &mut self,
+        original_identity: Option<&str>,
+        original_address: Option<&str>,
+        saved_address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.ssh_library.search.read(cx).value().trim().to_owned();
+        if current.is_empty() || current == saved_address {
+            return;
+        }
+        let matches_original = original_address
+            .into_iter()
+            .chain(original_identity)
+            .map(str::trim)
+            .any(|old| !old.is_empty() && current.eq_ignore_ascii_case(old));
+        if matches_original {
+            self.ssh_library
+                .search
+                .update(cx, |input, cx| input.set_value(saved_address, window, cx));
+            self.ssh_library.reset_scroll();
+        }
     }
 
     fn filtered_library_hosts(&self, cx: &gpui::App) -> Vec<String> {

@@ -1024,14 +1024,10 @@ fn sftp_bottom_status_bar_aligns_height_with_terminal_session_status(cx: &mut Te
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    let terminal_status = fixture
-        .window
-        .debug_bounds("session-status")
-        .expect("terminal SSH session status strip");
-    let sftp_status = fixture
-        .window
-        .debug_bounds("remote-files-status-dock")
-        .expect("SFTP bottom status dock");
+    let terminal_status =
+        fixture.window.debug_bounds("session-status").expect("terminal SSH session status strip");
+    let sftp_status =
+        fixture.window.debug_bounds("remote-files-status-dock").expect("SFTP bottom status dock");
     assert_eq!(terminal_status.size.height, px(40.0));
     assert_eq!(sftp_status.size.height, terminal_status.size.height);
     assert_eq!(sftp_status.top(), terminal_status.top());
@@ -1123,4 +1119,89 @@ fn clicking_sftp_column_headers_toggles_name_and_size_sort_order(cx: &mut TestAp
     fixture.window.simulate_click(size_header.center(), gpui::Modifiers::default());
     draw(&mut fixture);
     assert_eq!(names(&fixture), ["docs", "alpha.txt", "zeta.txt", "beta.txt"]);
+}
+
+#[gpui::test]
+fn conflict_dialog_ignores_backdrop_clicks_and_surfaces_unfocused_window_on_drop(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = open(cx);
+    listed(&mut fixture, "/srv/Alpha 中");
+    let local_dir = tempfile::tempdir().unwrap();
+    let conflicting_file = local_dir.path().join("listing.txt");
+    std::fs::write(&conflicting_file, b"updated local content").unwrap();
+
+    // Simulate Pebrel sitting behind another window when the user drops a conflicting file.
+    fixture.window.deactivate_window();
+    fixture.window.update(|window, _| {
+        assert!(!window.is_window_active());
+    });
+
+    let workspace = fixture.workspace.clone();
+    fixture.window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.drop_upload_paths(vec![conflicting_file.clone()], None, window, cx);
+        });
+    });
+
+    wait(&mut fixture, |fixture| {
+        fixture
+            .workspace
+            .read_with(&fixture.window, |workspace, _| !workspace.remote_browser.preflighting)
+    });
+    fixture.window.run_until_parked();
+    fixture.window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(window.is_window_active(), "conflict dialog should activate an unfocused window");
+        assert!(window.has_active_dialog(cx));
+    });
+
+    // Clicking the backdrop outside the modal must NOT dismiss the overwrite dialog.
+    let cancel_bounds = fixture.window.debug_bounds("sftp-conflict-cancel").unwrap();
+    let outside_point = gpui::point(gpui::px(12.0), cancel_bounds.center().y);
+    fixture.window.simulate_click(outside_point, gpui::Modifiers::default());
+    fixture.window.run_until_parked();
+    fixture.window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "clicking outside the conflict dialog must not dismiss it"
+        );
+    });
+
+    // Clicking the explicit Cancel button cleanly closes the dialog.
+    let cancel_bounds = fixture.window.debug_bounds("sftp-conflict-cancel").unwrap();
+    fixture.window.simulate_click(cancel_bounds.center(), gpui::Modifiers::default());
+    fixture.window.run_until_parked();
+    fixture.window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(!window.has_active_dialog(cx), "Cancel button should close the conflict dialog");
+    });
+
+    // Reopen the conflict dialog and verify Escape still dismisses it.
+    fixture.window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.drop_upload_paths(vec![conflicting_file], None, window, cx);
+        });
+    });
+    wait(&mut fixture, |fixture| {
+        fixture
+            .workspace
+            .read_with(&fixture.window, |workspace, _| !workspace.remote_browser.preflighting)
+    });
+    fixture.window.run_until_parked();
+    fixture.window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    fixture.window.simulate_keystrokes("escape");
+    fixture.window.run_until_parked();
+    fixture.window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(!window.has_active_dialog(cx), "Escape should still close the conflict dialog");
+    });
 }

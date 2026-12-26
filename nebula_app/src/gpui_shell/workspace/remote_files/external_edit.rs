@@ -71,7 +71,7 @@ impl ExternalEditSession {
 /// Keep the local copy alive through the OS launch, even if the window closes.
 enum EditCopy {
     Watched { path: PathBuf, _directory: Arc<TempDir> },
-    Downloaded { file: ExternalEditFile, directory: Arc<TempDir> },
+    Downloaded { file: ExternalEditFile, directory: Arc<TempDir>, replaces: Option<u64> },
 }
 
 impl AsRef<Path> for EditCopy {
@@ -80,6 +80,82 @@ impl AsRef<Path> for EditCopy {
             Self::Watched { path, .. } => path,
             Self::Downloaded { file, .. } => &file.local_path,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LocalCopyState {
+    Missing,
+    Clean,
+    PreserveLocal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReopenDecision {
+    ReuseWatched,
+    ReplaceWithDownloaded,
+}
+
+struct ExistingEditProbe {
+    id: u64,
+    local_path: PathBuf,
+    directory: Arc<TempDir>,
+    last_synced_hash: [u8; 32],
+    busy: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SessionSyncSnapshot {
+    last_synced_hash: [u8; 32],
+    canonical_remote_path: String,
+    permissions: Option<u32>,
+    busy: bool,
+}
+
+impl SessionSyncSnapshot {
+    fn matches_downloaded(&self, downloaded: &ExternalEditFile) -> bool {
+        self.last_synced_hash == downloaded.sha256
+            && self.canonical_remote_path == downloaded.canonical_remote_path
+            && self.permissions == downloaded.permissions
+    }
+}
+
+fn inspect_local_copy(path: &Path, last_synced_hash: [u8; 32]) -> LocalCopyState {
+    match file_fingerprint(path) {
+        Ok((hash, _, _)) if hash == last_synced_hash => LocalCopyState::Clean,
+        Ok(_) => LocalCopyState::PreserveLocal,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            LocalCopyState::Missing
+        },
+        Err(_) => LocalCopyState::PreserveLocal,
+    }
+}
+
+fn should_reuse_before_download(busy: bool, local_state: &LocalCopyState) -> bool {
+    match local_state {
+        LocalCopyState::Missing => false,
+        LocalCopyState::PreserveLocal => true,
+        LocalCopyState::Clean => busy,
+    }
+}
+
+fn decide_reopen_after_download(
+    local_state: &LocalCopyState,
+    current: &SessionSyncSnapshot,
+    downloaded: &ExternalEditFile,
+) -> ReopenDecision {
+    if should_reuse_before_download(current.busy, local_state) {
+        return ReopenDecision::ReuseWatched;
+    }
+    if *local_state == LocalCopyState::Clean && current.matches_downloaded(downloaded) {
+        ReopenDecision::ReuseWatched
+    } else {
+        ReopenDecision::ReplaceWithDownloaded
     }
 }
 
@@ -96,18 +172,51 @@ impl ExternalEditManager {
         self.next_id
     }
 
-    fn watched_copy(&self, destination: &str, remote_path: &str) -> Option<EditCopy> {
+    fn session_probe(&self, destination: &str, remote_path: &str) -> Option<ExistingEditProbe> {
         self.sessions
-            .values()
-            .find(|session| {
-                session.destination == destination
-                    && session.remote_path == remote_path
-                    && session.local_path.is_file()
+            .iter()
+            .find(|(_, session)| {
+                session.destination == destination && session.remote_path == remote_path
             })
-            .map(|session| EditCopy::Watched {
-                path: session.local_path.clone(),
-                _directory: session.temp_dir.clone(),
+            .map(|(&id, session)| ExistingEditProbe {
+                id,
+                local_path: session.local_path.clone(),
+                directory: session.temp_dir.clone(),
+                last_synced_hash: session.last_synced_hash,
+                busy: session.prompt_open || session.uploading,
             })
+    }
+
+    fn session_snapshot(&self, id: u64) -> Option<SessionSyncSnapshot> {
+        self.sessions.get(&id).map(|session| SessionSyncSnapshot {
+            last_synced_hash: session.last_synced_hash,
+            canonical_remote_path: session.canonical_remote_path.clone(),
+            permissions: session.permissions,
+            busy: session.prompt_open || session.uploading,
+        })
+    }
+
+    /// Remove prior watched sessions for the same remote file (or explicit id) and
+    /// return their temp directories so callers can drop them off the UI thread.
+    fn take_replaced_directories(
+        &mut self,
+        destination: &str,
+        remote_path: &str,
+        replaces: Option<u64>,
+    ) -> Vec<Arc<TempDir>> {
+        let stale_ids: Vec<u64> = self
+            .sessions
+            .iter()
+            .filter_map(|(&id, session)| {
+                let matches = replaces == Some(id)
+                    || (session.destination == destination && session.remote_path == remote_path);
+                matches.then_some(id)
+            })
+            .collect();
+        stale_ids
+            .into_iter()
+            .filter_map(|id| self.sessions.remove(&id).map(|session| session.temp_dir))
+            .collect()
     }
 }
 
@@ -129,12 +238,13 @@ impl NebulaWorkspace {
         }
         let language = crate::gpui_shell::config::ui_language(cx);
 
-        let key = (destination.clone(), entry.path.clone());
+        let remote_path = crate::ssh_sftp::normalize_remote_path("/", &entry.path);
+        let key = (destination.clone(), remote_path.clone());
         if !self.remote_browser.external_edits.in_flight.insert(key.clone()) {
             return;
         }
 
-        let existing = self.remote_browser.external_edits.watched_copy(&destination, &entry.path);
+        let existing = self.remote_browser.external_edits.session_probe(&destination, &remote_path);
         if existing.is_none() {
             crate::gpui_shell::toast::toast(
                 window,
@@ -144,27 +254,145 @@ impl NebulaWorkspace {
                     .format(Message::RemoteOpenWithDefaultDownloading, &[("name", &entry.name)]),
             );
         }
+        let executor = cx.background_executor().clone();
+        let entry_name = entry.name.clone();
 
         cx.spawn_in(window, async move |this, cx| {
-            let prepared = match existing {
-                Some(copy) => Ok(copy),
-                None => remote_call(move || async move {
+            let mut existing_to_check = None;
+            let mut immediate_reuse = None;
+            let mut replaces = None;
+
+            if let Some(probe) = existing {
+                replaces = Some(probe.id);
+                let probe_path = probe.local_path.clone();
+                let synced_hash = probe.last_synced_hash;
+                let local_state = executor
+                    .spawn(async move { inspect_local_copy(&probe_path, synced_hash) })
+                    .await;
+                if should_reuse_before_download(probe.busy, &local_state) {
+                    immediate_reuse = Some(EditCopy::Watched {
+                        path: probe.local_path,
+                        _directory: probe.directory,
+                    });
+                } else if local_state == LocalCopyState::Clean {
+                    existing_to_check = Some(probe);
+                }
+            }
+
+            let prepared = if let Some(copy) = immediate_reuse {
+                Ok(copy)
+            } else {
+                if replaces.is_some() {
+                    if this.upgrade().is_none() {
+                        return;
+                    }
+                    let toast_name = entry_name.clone();
+                    let _ = this.update_in(cx, |_, window, cx| {
+                        let language = crate::gpui_shell::config::ui_language(cx);
+                        crate::gpui_shell::toast::toast(
+                            window,
+                            cx,
+                            crate::display::ToastKind::Info,
+                            language.format(
+                                Message::RemoteOpenWithDefaultDownloading,
+                                &[("name", &toast_name)],
+                            ),
+                        );
+                    });
+                }
+
+                let download_destination = destination.clone();
+                let download_remote_path = remote_path.clone();
+                let downloaded = remote_call(move || async move {
                     let directory = tempfile::Builder::new()
                         .prefix("pebrel-sftp-edit-")
                         .tempdir()
                         .map_err(|error| error.to_string())?;
-                    let file =
-                        download_for_external_edit(&destination, &entry.path, directory.path())
-                            .await?;
-                    Ok(EditCopy::Downloaded { file, directory: Arc::new(directory) })
+                    let file = download_for_external_edit(
+                        &download_destination,
+                        &download_remote_path,
+                        directory.path(),
+                    )
+                    .await?;
+                    Ok((file, Arc::new(directory)))
                 })
                 .await
                 .unwrap_or_else(|| {
                     Err(language.text(Message::FilesRemoteConnectionUnavailable).to_owned())
-                }),
+                });
+
+                // A download can finish after the workspace has been destroyed.
+                if this.upgrade().is_none() {
+                    if let Ok((_, directory)) = downloaded {
+                        executor
+                            .spawn(async move {
+                                drop(directory);
+                            })
+                            .detach();
+                    }
+                    return;
+                }
+
+                match downloaded {
+                    Ok((file, directory)) => {
+                        if let Some(probe) = existing_to_check {
+                            let current = this
+                                .update(cx, |workspace, _| {
+                                    workspace
+                                        .remote_browser
+                                        .external_edits
+                                        .session_snapshot(probe.id)
+                                })
+                                .ok()
+                                .flatten();
+                            if let Some(current) = current {
+                                let probe_path = probe.local_path.clone();
+                                let synced_hash = current.last_synced_hash;
+                                let local_state = executor
+                                    .spawn(
+                                        async move { inspect_local_copy(&probe_path, synced_hash) },
+                                    )
+                                    .await;
+                                match decide_reopen_after_download(&local_state, &current, &file) {
+                                    ReopenDecision::ReuseWatched => {
+                                        executor
+                                            .spawn(async move {
+                                                drop(directory);
+                                            })
+                                            .detach();
+                                        Ok(EditCopy::Watched {
+                                            path: probe.local_path,
+                                            _directory: probe.directory,
+                                        })
+                                    },
+                                    ReopenDecision::ReplaceWithDownloaded => {
+                                        Ok(EditCopy::Downloaded {
+                                            file,
+                                            directory,
+                                            replaces: Some(probe.id),
+                                        })
+                                    },
+                                }
+                            } else {
+                                Ok(EditCopy::Downloaded { file, directory, replaces: None })
+                            }
+                        } else {
+                            Ok(EditCopy::Downloaded { file, directory, replaces })
+                        }
+                    },
+                    Err(error) => Err(error),
+                }
             };
-            // A download can finish after the workspace has been destroyed.
+
+            // A download or local check can finish after the workspace has been destroyed.
             if this.upgrade().is_none() {
+                if let Ok(copy) = prepared {
+                    executor
+                        .spawn(async move {
+                            drop(copy);
+                        })
+                        .detach();
+                }
                 return;
             }
             let opened = match prepared {
@@ -179,7 +407,20 @@ impl NebulaWorkspace {
                 let language = crate::gpui_shell::config::ui_language(cx);
                 let (kind, message) = match opened {
                     Ok(copy) => {
-                        if let EditCopy::Downloaded { file, directory } = copy {
+                        if let EditCopy::Downloaded { file, directory, replaces } = copy {
+                            let stale_dirs =
+                                workspace.remote_browser.external_edits.take_replaced_directories(
+                                    &file.destination,
+                                    &file.remote_path,
+                                    replaces,
+                                );
+                            if !stale_dirs.is_empty() {
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        drop(stale_dirs);
+                                    })
+                                    .detach();
+                            }
                             let id = workspace.remote_browser.external_edits.allocate_id();
                             workspace
                                 .register_external_edit_session(id, directory, file, window, cx);
@@ -188,7 +429,7 @@ impl NebulaWorkspace {
                             crate::display::ToastKind::Info,
                             language.format(
                                 Message::RemoteOpenWithDefaultWatching,
-                                &[("name", &entry.name)],
+                                &[("name", &entry_name)],
                             ),
                         )
                     },
@@ -196,7 +437,7 @@ impl NebulaWorkspace {
                         crate::display::ToastKind::Warning,
                         language.format(
                             Message::RemoteOpenWithDefaultFailed,
-                            &[("name", &entry.name), ("error", &error)],
+                            &[("name", &entry_name), ("error", &error)],
                         ),
                     ),
                 };
@@ -568,6 +809,28 @@ mod tests {
         }
     }
 
+    fn test_downloaded(
+        temp_dir: &TempDir,
+        bytes: &[u8],
+        canonical_remote_path: &str,
+        permissions: Option<u32>,
+    ) -> ExternalEditFile {
+        let local_path = temp_dir.path().join("app.conf");
+        std::fs::write(&local_path, bytes).unwrap();
+        let (sha256, size, modified) = file_fingerprint(&local_path).unwrap();
+        ExternalEditFile {
+            destination: "dev@host".to_owned(),
+            remote_path: "/srv/app.conf".to_owned(),
+            canonical_remote_path: canonical_remote_path.to_owned(),
+            name: "app.conf".to_owned(),
+            local_path,
+            permissions,
+            sha256,
+            size,
+            modified,
+        }
+    }
+
     #[test]
     fn reopening_keeps_the_edited_copy_alive_through_window_close() {
         let directory = Arc::new(tempfile::tempdir().unwrap());
@@ -576,13 +839,147 @@ mod tests {
         std::fs::write(&path, b"local edits awaiting upload").unwrap();
         let mut edits = ExternalEditManager::default();
         edits.sessions.insert(1, session);
-        assert!(edits.watched_copy("other@host", "/srv/app.conf").is_none());
-        let copy = edits.watched_copy("dev@host", "/srv/app.conf").unwrap();
+        assert!(edits.session_probe("other@host", "/srv/app.conf").is_none());
+        let probe = edits.session_probe("dev@host", "/srv/app.conf").unwrap();
+        let state = inspect_local_copy(&probe.local_path, probe.last_synced_hash);
+        assert_eq!(state, LocalCopyState::PreserveLocal);
+        assert!(should_reuse_before_download(probe.busy, &state));
+        let copy = EditCopy::Watched { path: probe.local_path, _directory: probe.directory };
         drop(edits);
         assert_eq!(copy.as_ref(), path);
         assert_eq!(std::fs::read(copy.as_ref()).unwrap(), b"local edits awaiting upload");
         drop(copy);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn reopening_clean_copy_replaces_session_when_remote_changes() {
+        let old_dir = Arc::new(tempfile::tempdir().unwrap());
+        let old_dir_path = old_dir.path().to_owned();
+        let mut session = test_session(old_dir);
+        std::fs::write(&session.local_path, b"port = 8080\n").unwrap();
+        let (old_hash, old_size, old_modified) = file_fingerprint(&session.local_path).unwrap();
+        session.last_synced_hash = old_hash;
+        session.last_prompted_hash = old_hash;
+        session.last_observed_meta = Some((old_size, old_modified));
+
+        let mut edits = ExternalEditManager::default();
+        edits.sessions.insert(1, session);
+
+        let probe = edits.session_probe("dev@host", "/srv/app.conf").unwrap();
+        let state = inspect_local_copy(&probe.local_path, probe.last_synced_hash);
+        assert_eq!(state, LocalCopyState::Clean);
+        assert!(!should_reuse_before_download(probe.busy, &state));
+
+        // Server updates the file with the same byte length as before.
+        let new_dir = tempfile::tempdir().unwrap();
+        let downloaded = test_downloaded(&new_dir, b"port = 9090\n", "/srv/app.conf", Some(0o644));
+        let snapshot = edits.session_snapshot(probe.id).unwrap();
+        assert_eq!(
+            decide_reopen_after_download(&state, &snapshot, &downloaded),
+            ReopenDecision::ReplaceWithDownloaded
+        );
+
+        let stale_dirs = edits.take_replaced_directories("dev@host", "/srv/app.conf", Some(1));
+        assert!(edits.sessions.is_empty());
+        assert_eq!(stale_dirs.len(), 1);
+        drop(probe);
+        drop(stale_dirs);
+        assert!(!old_dir_path.exists());
+    }
+
+    #[test]
+    fn reopening_clean_copy_reuses_watched_copy_only_when_remote_matches() {
+        let old_dir = Arc::new(tempfile::tempdir().unwrap());
+        let mut session = test_session(old_dir);
+        std::fs::write(&session.local_path, b"port = 8080\n").unwrap();
+        let (hash, size, modified) = file_fingerprint(&session.local_path).unwrap();
+        session.last_synced_hash = hash;
+        session.last_prompted_hash = hash;
+        session.last_observed_meta = Some((size, modified));
+
+        let mut edits = ExternalEditManager::default();
+        edits.sessions.insert(1, session);
+        let snapshot = edits.session_snapshot(1).unwrap();
+
+        let same_dir = tempfile::tempdir().unwrap();
+        let same_remote =
+            test_downloaded(&same_dir, b"port = 8080\n", "/srv/app.conf", Some(0o644));
+        assert_eq!(
+            decide_reopen_after_download(&LocalCopyState::Clean, &snapshot, &same_remote),
+            ReopenDecision::ReuseWatched
+        );
+
+        let retargeted =
+            test_downloaded(&same_dir, b"port = 8080\n", "/srv/app-v2.conf", Some(0o644));
+        assert_eq!(
+            decide_reopen_after_download(&LocalCopyState::Clean, &snapshot, &retargeted),
+            ReopenDecision::ReplaceWithDownloaded
+        );
+
+        let chmodded = test_downloaded(&same_dir, b"port = 8080\n", "/srv/app.conf", Some(0o600));
+        assert_eq!(
+            decide_reopen_after_download(&LocalCopyState::Clean, &snapshot, &chmodded),
+            ReopenDecision::ReplaceWithDownloaded
+        );
+    }
+
+    #[test]
+    fn reopening_preserves_local_edits_made_during_download_or_while_busy() {
+        let old_dir = Arc::new(tempfile::tempdir().unwrap());
+        let mut session = test_session(old_dir);
+        std::fs::write(&session.local_path, b"port = 8080\n").unwrap();
+        let (hash, _, _) = file_fingerprint(&session.local_path).unwrap();
+        session.last_synced_hash = hash;
+
+        let new_dir = tempfile::tempdir().unwrap();
+        let downloaded = test_downloaded(&new_dir, b"port = 9090\n", "/srv/app.conf", Some(0o644));
+
+        // Local file edited while remote download was in flight.
+        std::fs::write(&session.local_path, b"local unsaved-to-server change\n").unwrap();
+        let edited_state = inspect_local_copy(&session.local_path, session.last_synced_hash);
+        assert_eq!(edited_state, LocalCopyState::PreserveLocal);
+        let idle_snapshot = SessionSyncSnapshot {
+            last_synced_hash: session.last_synced_hash,
+            canonical_remote_path: session.canonical_remote_path.clone(),
+            permissions: session.permissions,
+            busy: false,
+        };
+        assert_eq!(
+            decide_reopen_after_download(&edited_state, &idle_snapshot, &downloaded),
+            ReopenDecision::ReuseWatched
+        );
+
+        // Session became busy (prompt open or uploading) with a clean file on disk.
+        let busy_snapshot = SessionSyncSnapshot { busy: true, ..idle_snapshot };
+        assert!(should_reuse_before_download(true, &LocalCopyState::Clean));
+        assert_eq!(
+            decide_reopen_after_download(&LocalCopyState::Clean, &busy_snapshot, &downloaded),
+            ReopenDecision::ReuseWatched
+        );
+    }
+
+    #[test]
+    fn reopening_missing_local_copy_forces_redownload() {
+        let old_dir = Arc::new(tempfile::tempdir().unwrap());
+        let session = test_session(old_dir);
+        let state = inspect_local_copy(&session.local_path, session.last_synced_hash);
+        assert_eq!(state, LocalCopyState::Missing);
+        assert!(!should_reuse_before_download(false, &state));
+        assert!(!should_reuse_before_download(true, &state));
+
+        let new_dir = tempfile::tempdir().unwrap();
+        let downloaded = test_downloaded(&new_dir, b"fresh copy\n", "/srv/app.conf", Some(0o644));
+        let snapshot = SessionSyncSnapshot {
+            last_synced_hash: downloaded.sha256,
+            canonical_remote_path: downloaded.canonical_remote_path.clone(),
+            permissions: downloaded.permissions,
+            busy: true,
+        };
+        assert_eq!(
+            decide_reopen_after_download(&state, &snapshot, &downloaded),
+            ReopenDecision::ReplaceWithDownloaded
+        );
     }
 
     #[test]

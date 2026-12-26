@@ -4,6 +4,21 @@ use super::*;
 use crate::i18n::Message;
 use gpui_component::dialog::CancelDialog;
 
+const CONFLICT_ATTENTION_FALLBACK_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
+fn should_surface_conflict_dialog(window_active: bool, window_hidden: bool) -> bool {
+    !window_active || window_hidden
+}
+
+fn should_notify_unfocused_conflict_dialog(
+    dialog_open: bool,
+    window_active: bool,
+    window_hidden: bool,
+) -> bool {
+    dialog_open && (!window_active || window_hidden)
+}
+
 impl NebulaWorkspace {
     pub(super) fn remote_transfer_snapshot(&self) -> Option<SftpSnapshot> {
         self.remote_browser.transfer.as_ref().map(SftpController::snapshot)
@@ -296,6 +311,12 @@ impl NebulaWorkspace {
             },
             _ => format!("{}: {}", target.destination, target.path),
         };
+        let alert_pane = target.pane;
+        let alert_title = language.text(Message::TransferConflictTitle).to_owned();
+        let alert_body = format!(
+            "{} ({target_label})",
+            language.format(Message::TransferConflictBody, &[("count", &conflicts.to_string())]),
+        );
         window.open_dialog(cx, move |dialog, window, _cx| {
             let skip_workspace = workspace.clone();
             let skip_pending = pending.clone();
@@ -311,6 +332,7 @@ impl NebulaWorkspace {
             let footer = DialogFooter::new()
                 .child(
                     Button::new("sftp-conflict-cancel")
+                        .debug_selector(|| "sftp-conflict-cancel".to_owned())
                         .label(language.text(Message::TransferCancel))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(CancelDialog), cx);
@@ -373,7 +395,8 @@ impl NebulaWorkspace {
 
             center_modal_dialog(dialog, window, 220.0)
                 .close_button(false)
-                .overlay_closable(true)
+                // 禁止点击遮罩任意位置误关覆盖确认框；取消按钮和 Esc 仍可退出。
+                .overlay_closable(false)
                 // 此处没有默认传输策略。Enter 应交给聚焦按钮的按下/抬起处理，
                 // 不能由 Dialog 的默认确认动作直接关闭而跳过策略选择。
                 .on_ok(|_, _, cx| {
@@ -419,6 +442,25 @@ impl NebulaWorkspace {
                         }),
                 )
         });
+
+        if should_surface_conflict_dialog(window.is_window_active(), self.window_hidden) {
+            super::super::windowing::surface_workspace_window(self, window, cx);
+            let executor = cx.background_executor().clone();
+            cx.spawn_in(window, async move |this, cx| {
+                executor.timer(CONFLICT_ATTENTION_FALLBACK_DELAY).await;
+                let _ = this.update_in(cx, |workspace, window, cx| {
+                    if should_notify_unfocused_conflict_dialog(
+                        window.has_active_dialog(cx),
+                        window.is_window_active(),
+                        workspace.window_hidden,
+                    ) {
+                        window.request_attention();
+                        crate::notify::toast_for_pane(&alert_title, &alert_body, alert_pane);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     pub(super) fn remote_copy_selected(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -637,4 +679,25 @@ fn pending_remote_conflicts(
 
 fn combine_conflicts(a: (usize, bool, bool), b: (usize, bool, bool)) -> (usize, bool, bool) {
     (a.0 + b.0, a.1 && b.1, a.2 || b.2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_dialog_surfaces_only_when_window_is_inactive_or_hidden() {
+        assert!(!should_surface_conflict_dialog(true, false));
+        assert!(should_surface_conflict_dialog(false, false));
+        assert!(should_surface_conflict_dialog(true, true));
+        assert!(should_surface_conflict_dialog(false, true));
+    }
+
+    #[test]
+    fn conflict_attention_fallback_requires_open_dialog_and_unfocused_window() {
+        assert!(!should_notify_unfocused_conflict_dialog(false, false, false));
+        assert!(!should_notify_unfocused_conflict_dialog(true, true, false));
+        assert!(should_notify_unfocused_conflict_dialog(true, false, false));
+        assert!(should_notify_unfocused_conflict_dialog(true, true, true));
+    }
 }

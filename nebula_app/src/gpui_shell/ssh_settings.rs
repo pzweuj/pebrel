@@ -741,6 +741,9 @@ impl SettingsPane {
             },
         };
         let previous_connection = original.as_deref().map(|_| editor.original_connection.clone());
+        let original_address = original
+            .as_deref()
+            .map(|identity| profiles.connection_destination(identity).to_owned());
         let destination = match profiles.edited_identity(original.as_deref(), &destination) {
             Ok(identity) => identity,
             Err(error) => {
@@ -798,6 +801,14 @@ impl SettingsPane {
             return;
         }
         self.ssh_hosts = hosts;
+        let saved_address = profiles.connection_destination(&destination).to_owned();
+        self.sync_ssh_library_search_after_save(
+            original.as_deref(),
+            original_address.as_deref(),
+            &saved_address,
+            window,
+            cx,
+        );
         if let Err(error) = advanced::save_proxy_credential(
             &destination,
             &connection,
@@ -876,7 +887,6 @@ impl SettingsPane {
         self.ssh_username_picker_open = false;
         editor.private_keys.clear();
         self.ssh_editor = None;
-        let saved_address = profiles.connection_destination(&destination).to_owned();
         self.ssh_status = credential_cleanup_error.map_or_else(
             || Some(SshStatus::Saved(saved_address.clone())),
             |error| {

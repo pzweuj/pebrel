@@ -517,6 +517,12 @@ pub(crate) fn toast(title: &str, body: &str) {
     spawn_toast(title.to_owned(), body.to_owned(), application_activation(None));
 }
 
+/// Raise a native system toast whose click focuses the window/tab owning `pane_id`.
+#[cfg(feature = "gpui-shell")]
+pub(crate) fn toast_for_pane(title: &str, body: &str, pane_id: u64) {
+    spawn_toast(title.to_owned(), body.to_owned(), application_activation(Some(pane_id)));
+}
+
 fn spawn_toast(title: String, body: String, activation: Option<ToastActivation>) {
     spawn_actionable_toast(title, body, activation, Vec::new());
 }

@@ -22,6 +22,7 @@ impl SettingsPane {
         self.search_origin_section = None;
         self.active_section = SECTION_IDS.iter().position(|section| *section == "ssh").unwrap();
         self.ssh_hosts = crate::gpui_shell::ssh_hosts::SshHostLists::load();
+        self.prepare_launcher_ssh_host("", window, cx);
         self.ssh_delete_confirm = None;
         self.open_ssh_editor(None, window, cx);
         cx.notify();

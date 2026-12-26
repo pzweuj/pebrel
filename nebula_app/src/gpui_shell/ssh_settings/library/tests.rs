@@ -158,6 +158,188 @@ fn prototype_ssh_rows_keep_icon_anchors_and_compact_filter(cx: &mut gpui::TestAp
     });
 }
 
+#[cfg(feature = "gpui-test-support")]
+struct ProfilesFileGuard(std::path::PathBuf, Option<Vec<u8>>);
+
+#[cfg(feature = "gpui-test-support")]
+impl Drop for ProfilesFileGuard {
+    fn drop(&mut self) {
+        if let Some(bytes) = &self.1 {
+            let _ = std::fs::write(&self.0, bytes);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+#[cfg(feature = "gpui-test-support")]
+#[gpui::test]
+fn launcher_ssh_edit_updates_inline_search_and_keeps_edited_host_visible(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::gpui_shell::settings_fixture::{SettingsBytesGuard, lock_theme_studio};
+
+    let _lock = lock_theme_studio();
+    let _settings = SettingsBytesGuard::capture();
+    let profile_path = crate::display::nebula_data_dir().join("ssh_profiles.json");
+    let _profiles = ProfilesFileGuard(profile_path.clone(), std::fs::read(&profile_path).ok());
+
+    let original_host = "root@192.0.2.10:2222";
+    let copy_identity = "pebrel-host-search-sync-copy";
+    let other_host = "ops@192.0.2.99";
+
+    nebula_settings::persist_keys(&[
+        ("saved_hosts", format!("{original_host},{other_host}")),
+        ("pinned_hosts", String::new()),
+        ("hidden_hosts", String::new()),
+    ])
+    .unwrap();
+
+    let mut seeded = crate::ssh_profiles::SshProfiles::default();
+    let mut profile = seeded.for_destination(original_host);
+    profile.label = Some("API".into());
+    seeded.upsert(profile);
+    seeded
+        .set_organization(
+            original_host,
+            crate::ssh_profiles::HostOrganization::from_inputs("Prod", "web", "").unwrap(),
+        )
+        .unwrap();
+    seeded.duplicate_host(original_host, copy_identity).unwrap();
+    if profile_path.exists() {
+        std::fs::remove_file(&profile_path).unwrap();
+    }
+    seeded.save(&profile_path).unwrap();
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(crate::gpui_shell::config::Settings::load(nebula_settings::ThemeName::Nord));
+    });
+    let mut pane_out = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(window, cx));
+        pane_out = Some(pane.clone());
+        gpui_component::Root::new(pane, window, cx)
+    });
+    let pane = pane_out.unwrap();
+    cx.simulate_resize(gpui::size(px(1200.0), px(1000.0)));
+
+    // 1. Launcher Edit populates inline search with original address; saving updates it.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.manage_launcher_ssh(original_host.into(), true, window, cx);
+            assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), original_host);
+            pane.ssh_username_input.update(cx, |input, cx| input.set_value("ubuntu", window, cx));
+            pane.ssh_destination_input
+                .update(cx, |input, cx| input.set_value("192.0.2.20", window, cx));
+            pane.ssh_port_input.update(cx, |input, cx| input.set_value("2200", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let save = cx.debug_bounds("ssh-editor-save").expect("visible save button");
+    cx.simulate_click(save.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let edited_host = "ubuntu@192.0.2.20:2200";
+    pane.read_with(cx, |pane, cx| {
+        assert!(pane.ssh_editor.is_none());
+        assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), edited_host);
+        assert_eq!(pane.filtered_library_hosts(cx), vec![edited_host]);
+    });
+    assert!(
+        cx.debug_bounds("ssh-host-row-0").is_some(),
+        "edited host row must stay visible without clearing the search box"
+    );
+
+    // 2. Editing again (dropping port back to default 22) keeps search in sync.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.open_ssh_editor(Some(edited_host.into()), window, cx);
+            pane.ssh_port_input.update(cx, |input, cx| input.set_value("22", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let save = cx.debug_bounds("ssh-editor-save").expect("visible save button");
+    cx.simulate_click(save.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let default_port_host = "ubuntu@192.0.2.20";
+    pane.read_with(cx, |pane, cx| {
+        assert!(pane.ssh_editor.is_none());
+        assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), default_port_host);
+        assert_eq!(pane.filtered_library_hosts(cx), vec![default_port_host]);
+    });
+
+    // 3. Validation failure or cancel leaves the inline search untouched.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.open_ssh_editor(Some(default_port_host.into()), window, cx);
+            pane.ssh_port_input.update(cx, |input, cx| input.set_value("99999", window, cx));
+            pane.save_ssh_editor(window, cx);
+            assert!(pane.ssh_editor.is_some());
+            assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), default_port_host);
+            pane.close_ssh_editor(window, cx);
+            assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), default_port_host);
+        });
+    });
+
+    // 4. Duplicated hosts filter by connection destination and update on save.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.manage_launcher_ssh(copy_identity.into(), true, window, cx);
+            assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), original_host);
+            assert_eq!(pane.filtered_library_hosts(cx), vec![copy_identity]);
+            pane.ssh_username_input.update(cx, |input, cx| input.set_value("deploy", window, cx));
+            pane.ssh_destination_input
+                .update(cx, |input, cx| input.set_value("192.0.2.30", window, cx));
+            pane.ssh_port_input.update(cx, |input, cx| input.set_value("2202", window, cx));
+            pane.save_ssh_editor(window, cx);
+            assert!(pane.ssh_editor.is_none());
+            assert_eq!(
+                pane.ssh_library.search.read(cx).value().as_str(),
+                "deploy@192.0.2.30:2202"
+            );
+            assert_eq!(pane.filtered_library_hosts(cx), vec![copy_identity]);
+        });
+    });
+
+    // 5. Unrelated manual search filters are preserved across edits.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.ssh_library.search.update(cx, |input, cx| input.set_value("Prod", window, cx));
+            pane.open_ssh_editor(Some(default_port_host.into()), window, cx);
+            pane.ssh_destination_input
+                .update(cx, |input, cx| input.set_value("192.0.2.40", window, cx));
+            pane.save_ssh_editor(window, cx);
+            assert!(pane.ssh_editor.is_none());
+            assert_eq!(pane.ssh_library.search.read(cx).value().as_str(), "Prod");
+            assert!(pane.filtered_library_hosts(cx).iter().any(|h| h == "ubuntu@192.0.2.40"));
+        });
+    });
+
+    // 6. Creating a new SSH host from the launcher clears any stale inline search.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.ssh_library
+                .search
+                .update(cx, |input, cx| input.set_value("ubuntu@192.0.2.40", window, cx));
+            pane.create_launcher_ssh(window, cx);
+            assert!(pane.ssh_library.search.read(cx).value().is_empty());
+            assert!(pane.ssh_editor.as_ref().is_some_and(|e| e.original_destination.is_none()));
+        });
+    });
+}
+
 #[test]
 #[ignore = "requires a native Windows desktop and PEBREL_SSH_COPY_QA_DIR"]
 fn native_ssh_copy_context_menu_preview() {

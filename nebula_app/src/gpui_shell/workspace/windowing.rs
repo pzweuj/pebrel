@@ -1044,6 +1044,37 @@ fn focus_workspace_window(workspace: &mut NebulaWorkspace, window: &mut Window) 
     window.activate_window();
 }
 
+/// Reveal and bring this workspace window to the foreground across platforms.
+pub(super) fn surface_workspace_window(
+    workspace: &mut NebulaWorkspace,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    cx.activate(true);
+    #[cfg(windows)]
+    if let Some(hwnd) = native_hwnd(window) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+            ShowWindow,
+        };
+        // Consult native visibility: tray/OS state can differ from the
+        // workspace flag.
+        unsafe {
+            let hwnd = hwnd as *mut std::ffi::c_void;
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else if IsWindowVisible(hwnd) == 0 {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            BringWindowToTop(hwnd);
+            if SetForegroundWindow(hwnd) == 0 {
+                log::debug!("foreground request deferred to GPUI activation");
+            }
+        }
+    }
+    focus_workspace_window(workspace, window);
+}
+
 pub(super) fn persist_quick_size(cx: &mut App) {
     let Some(size) = cx.global::<WindowRegistry>().quick_size_dirty else { return };
     match nebula_settings::persist_keys(&[
@@ -1167,29 +1198,7 @@ pub(crate) fn focus_notification(pane_id: Option<u64>, cx: &mut App) {
                 },
                 None => workspace.active,
             };
-            #[cfg(windows)]
-            if let Some(hwnd) = native_hwnd(window) {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{
-                    BringWindowToTop, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW,
-                    SetForegroundWindow, ShowWindow,
-                };
-                // Consult native visibility: tray/OS state can differ from the
-                // workspace flag. A notification click is an explicit request
-                // to reveal and foreground this window, including a hidden HWND.
-                unsafe {
-                    let hwnd = hwnd as *mut std::ffi::c_void;
-                    if IsIconic(hwnd) != 0 {
-                        ShowWindow(hwnd, SW_RESTORE);
-                    } else if IsWindowVisible(hwnd) == 0 {
-                        ShowWindow(hwnd, SW_SHOW);
-                    }
-                    BringWindowToTop(hwnd);
-                    if SetForegroundWindow(hwnd) == 0 {
-                        log::debug!("notification foreground request deferred to GPUI activation");
-                    }
-                }
-            }
-            focus_workspace_window(workspace, window);
+            surface_workspace_window(workspace, window, cx);
             workspace.activate_tab(tab_ix, window, cx);
             if let Some(pane_id) = pane_id {
                 if let Some(WorkspaceTab::Terminal { zoomed, .. }) = workspace.tabs.get_mut(tab_ix)

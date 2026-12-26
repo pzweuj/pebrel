@@ -1,9 +1,9 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "2.6.9"
+  #define AppVersion "2.6.11"
 #endif
 
 #ifndef NumericVersion
-  #define NumericVersion "2.6.9.0"
+  #define NumericVersion "2.6.11.0"
 #endif
 
 #ifndef Configuration
